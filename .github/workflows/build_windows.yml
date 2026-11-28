@@ -1,0 +1,24 @@
+name: Gerar App Windows da Belinha
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - name: Criar estrutura Windows
+        run: flutter create . --platforms=windows
+      - name: Instalar dependencias
+        run: flutter pub get
+      - name: Compilar Executavel Windows
+        run: flutter build windows --release
+      - name: Disponibilizar App Windows para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: BELINHA-Windows-App
+          path: build/windows/x64/runner/Release/

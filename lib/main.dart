@@ -59,11 +59,17 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
       duration: const Duration(milliseconds: 300),
     )..repeat(reverse: true);
 
-    _configurarVoz();
-    _iniciarBelinha();
+    _inicializarTudo();
+  }
+
+  Future<void> _inicializarTudo() async {
+    await _configurarVoz();
+    await Future.delayed(const Duration(milliseconds: 800));
+    await _iniciarBelinha();
   }
 
   Future<void> _configurarVoz() async {
+    await _tts.awaitSpeakCompletion(true);
     await _tts.setLanguage('pt-BR');
     await _tts.setSpeechRate(0.54);
     await _tts.setPitch(1.08);
@@ -86,20 +92,23 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
 
   Future<void> _falar(String texto) async {
     if (texto.isEmpty) return;
-    setState(() {
-      _ultimaFala = texto;
-      _statusTexto = 'B.E.L.I.N.H.A FALANDO...';
-    });
+    if (mounted) {
+      setState(() {
+        _ultimaFala = texto;
+        _statusTexto = 'B.E.L.I.N.H.A FALANDO...';
+        _falando = true;
+      });
+    }
     await _tts.stop();
     await _tts.speak(texto);
   }
 
   Future<void> _iniciarBelinha() async {
-    await Future.delayed(const Duration(seconds: 1));
-    await _enviarParaServidor('', evento: 'app_aberto');
+    await _enviarParaServidor('', evento: 'app_aberto', tentativas: 2);
   }
 
-  Future<void> _enviarParaServidor(String texto, {String evento = 'conversa'}) async {
+  Future<void> _enviarParaServidor(String texto,
+      {String evento = 'conversa', int tentativas = 1}) async {
     setState(() {
       _processando = true;
       _statusTexto = evento == 'app_aberto'
@@ -107,51 +116,64 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
           : 'PROCESSANDO DADOS...';
     });
 
-    try {
-      final response = await http
-          .post(
-            Uri.parse(serverUrl),
-            headers: {
-              'Content-Type': 'application/json; charset=UTF-8',
-              'Accept': 'application/json',
-            },
-            body: jsonEncode({
-              'texto': texto,
-              'evento': evento,
-            }),
-          )
-          .timeout(const Duration(seconds: 90));
+    for (int i = 0; i < tentativas; i++) {
+      try {
+        final response = await http
+            .post(
+              Uri.parse(serverUrl),
+              headers: {
+                'Content-Type': 'application/json; charset=UTF-8',
+                'Accept': 'application/json',
+              },
+              body: jsonEncode({
+                'texto': texto,
+                'evento': evento,
+              }),
+            )
+            .timeout(const Duration(seconds: 90));
 
-      if (response.statusCode == 200) {
-        final dados = jsonDecode(utf8.decode(response.bodyBytes));
-        final respostaTexto = dados['resposta'] ?? 'Comando processado, Senhor.';
-        final imgB64 = dados['imagem_base64'];
+        if (response.statusCode == 200) {
+          final dados = jsonDecode(utf8.decode(response.bodyBytes));
+          final respostaTexto =
+              dados['resposta'] ?? 'Comando processado, Senhor.';
+          final imgB64 = dados['imagem_base64'];
 
-        setState(() {
-          _imagemBase64 = imgB64;
-          _processando = false;
-        });
+          setState(() {
+            _imagemBase64 = imgB64;
+            _processando = false;
+          });
 
-        await _falar(respostaTexto);
-      } else {
-        setState(() {
-          _processando = false;
-          _statusTexto = 'ERRO HTTP ${response.statusCode}';
-          _ultimaFala = 'Erro ${response.statusCode}: ${response.body}';
-        });
+          await _falar(respostaTexto);
+          return;
+        } else {
+          if (i == tentativas - 1) {
+            setState(() {
+              _processando = false;
+              _statusTexto = 'ERRO HTTP ${response.statusCode}';
+              _ultimaFala = 'Erro ${response.statusCode}: ${response.body}';
+            });
+          }
+        }
+      } on TimeoutException {
+        if (i == tentativas - 1) {
+          setState(() {
+            _processando = false;
+            _statusTexto = 'TEMPO ESGOTADO (TIMEOUT)';
+            _ultimaFala =
+                'O servidor demorou mais de 90 segundos para responder. Toque no microfone para tentar novamente.';
+          });
+        }
+      } catch (e) {
+        if (i == tentativas - 1) {
+          setState(() {
+            _processando = false;
+            _statusTexto = 'FALHA DE REDE';
+            _ultimaFala = 'Detalhe técnico da conexão: $e';
+          });
+        } else {
+          await Future.delayed(const Duration(seconds: 3));
+        }
       }
-    } on TimeoutException {
-      setState(() {
-        _processando = false;
-        _statusTexto = 'TEMPO ESGOTADO (TIMEOUT)';
-        _ultimaFala = 'O servidor demorou mais de 90 segundos para responder. Toque no microfone para tentar novamente.';
-      });
-    } catch (e) {
-      setState(() {
-        _processando = false;
-        _statusTexto = 'FALHA DE REDE';
-        _ultimaFala = 'Detalhe técnico da conexão: $e';
-      });
     }
   }
 
@@ -229,7 +251,8 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -256,17 +279,22 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
                       ],
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 5),
                       decoration: BoxDecoration(
-                        border: Border.all(color: const Color(0xFF00E5FF).withOpacity(0.5)),
+                        border: Border.all(
+                            color: const Color(0xFF00E5FF).withOpacity(0.5)),
                         borderRadius: BorderRadius.circular(20),
                         color: const Color(0xFF00E5FF).withOpacity(0.1),
                       ),
                       child: const Row(
                         children: [
-                          Icon(Icons.circle, color: Colors.greenAccent, size: 8),
+                          Icon(Icons.circle,
+                              color: Colors.greenAccent, size: 8),
                           SizedBox(width: 6),
-                          Text('ONLINE', style: TextStyle(fontSize: 10, color: Colors.greenAccent)),
+                          Text('ONLINE',
+                              style: TextStyle(
+                                  fontSize: 10, color: Colors.greenAccent)),
                         ],
                       ),
                     ),
@@ -289,7 +317,9 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
                   child: AnimatedBuilder(
                     animation: _animController,
                     builder: (context, child) {
-                      double aberturaBoca = _falando ? (0.2 + _animController.value * 0.8) : 0.0;
+                      double aberturaBoca = _falando
+                          ? (0.2 + _animController.value * 0.8)
+                          : 0.0;
                       double pulso = (_falando || _ouvindo || _processando)
                           ? (1.0 + _animController.value * 0.04)
                           : 1.0;
@@ -310,12 +340,14 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
               ),
               if (_imagemBase64 != null)
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(16),
                     child: Container(
                       decoration: BoxDecoration(
-                        border: Border.all(color: const Color(0xFF00E5FF), width: 1.5),
+                        border: Border.all(
+                            color: const Color(0xFF00E5FF), width: 1.5),
                       ),
                       child: Image.memory(
                         base64Decode(_imagemBase64!),
@@ -329,16 +361,20 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
                 flex: 3,
                 child: Container(
                   width: double.infinity,
-                  margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: Colors.white.withOpacity(0.04),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFF00E5FF).withOpacity(0.25)),
+                    border: Border.all(
+                        color: const Color(0xFF00E5FF).withOpacity(0.25)),
                   ),
                   child: SingleChildScrollView(
                     child: SelectableText(
-                      _ultimaFala.isEmpty ? 'Conectando ao núcleo central...' : _ultimaFala,
+                      _ultimaFala.isEmpty
+                          ? 'Conectando ao núcleo central...'
+                          : _ultimaFala,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 15,
@@ -361,12 +397,16 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
                           ? Colors.redAccent.withOpacity(0.25)
                           : const Color(0xFF00E5FF).withOpacity(0.15),
                       border: Border.all(
-                        color: _ouvindo ? Colors.redAccent : const Color(0xFF00E5FF),
+                        color: _ouvindo
+                            ? Colors.redAccent
+                            : const Color(0xFF00E5FF),
                         width: 2.5,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: (_ouvindo ? Colors.redAccent : const Color(0xFF00E5FF))
+                          color: (_ouvindo
+                                  ? Colors.redAccent
+                                  : const Color(0xFF00E5FF))
                               .withOpacity(0.4),
                           blurRadius: 20,
                           spreadRadius: 2,
@@ -375,7 +415,8 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
                     ),
                     child: Icon(
                       _ouvindo ? Icons.stop_rounded : Icons.mic_rounded,
-                      color: _ouvindo ? Colors.redAccent : const Color(0xFF00E5FF),
+                      color:
+                          _ouvindo ? Colors.redAccent : const Color(0xFF00E5FF),
                       size: 36,
                     ),
                   ),
@@ -405,7 +446,8 @@ class CachorroAvatarPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
 
     final auraPaint = Paint()
-      ..color = (ouvindo ? Colors.redAccent : const Color(0xFF00E5FF)).withOpacity(0.25)
+      ..color = (ouvindo ? Colors.redAccent : const Color(0xFF00E5FF))
+          .withOpacity(0.25)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3;
     canvas.drawCircle(center, 112, auraPaint);
@@ -418,30 +460,37 @@ class CachorroAvatarPainter extends CustomPainter {
 
     final orelhaEsq = Path()
       ..moveTo(center.dx - 55, center.dy - 40)
-      ..quadraticBezierTo(center.dx - 95, center.dy - 20, center.dx - 75, center.dy + 35)
-      ..quadraticBezierTo(center.dx - 50, center.dy + 20, center.dx - 45, center.dy - 10)
+      ..quadraticBezierTo(
+          center.dx - 95, center.dy - 20, center.dx - 75, center.dy + 35)
+      ..quadraticBezierTo(
+          center.dx - 50, center.dy + 20, center.dx - 45, center.dy - 10)
       ..close();
     canvas.drawPath(orelhaEsq, marromMancha);
 
     final orelhaDir = Path()
       ..moveTo(center.dx + 55, center.dy - 40)
-      ..quadraticBezierTo(center.dx + 95, center.dy - 20, center.dx + 75, center.dy + 35)
-      ..quadraticBezierTo(center.dx + 50, center.dy + 20, center.dx + 45, center.dy - 10)
+      ..quadraticBezierTo(
+          center.dx + 95, center.dy - 20, center.dx + 75, center.dy + 35)
+      ..quadraticBezierTo(
+          center.dx + 50, center.dy + 20, center.dx + 45, center.dy - 10)
       ..close();
     canvas.drawPath(orelhaDir, marromEscuro);
 
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(center.dx, center.dy + 5), width: 135, height: 145),
+      Rect.fromCenter(
+          center: Offset(center.dx, center.dy + 5), width: 135, height: 145),
       brancoPelo,
     );
 
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(center.dx - 32, center.dy - 15), width: 46, height: 42),
+      Rect.fromCenter(
+          center: Offset(center.dx - 32, center.dy - 15), width: 46, height: 42),
       marromMancha,
     );
 
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(center.dx + 42, center.dy + 22), width: 34, height: 30),
+      Rect.fromCenter(
+          center: Offset(center.dx + 42, center.dy + 22), width: 34, height: 30),
       marromMancha,
     );
 
@@ -454,25 +503,32 @@ class CachorroAvatarPainter extends CustomPainter {
     canvas.drawCircle(Offset(center.dx + 31, center.dy - 17), 3.5, brilhoOlho);
 
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(center.dx, center.dy + 26), width: 64, height: 48),
+      Rect.fromCenter(
+          center: Offset(center.dx, center.dy + 26), width: 64, height: 48),
       Paint()..color = Colors.white,
     );
 
     canvas.drawOval(
-      Rect.fromCenter(center: Offset(center.dx, center.dy + 14), width: 24, height: 16),
+      Rect.fromCenter(
+          center: Offset(center.dx, center.dy + 14), width: 24, height: 16),
       focinhoPreto,
     );
 
     if (aberturaBoca > 0.05) {
       double alturaBoca = 6 + (aberturaBoca * 20);
       canvas.drawOval(
-        Rect.fromCenter(center: Offset(center.dx, center.dy + 38), width: 28, height: alturaBoca),
+        Rect.fromCenter(
+            center: Offset(center.dx, center.dy + 38),
+            width: 28,
+            height: alturaBoca),
         Paint()..color = const Color(0xFF3A1218),
       );
       if (aberturaBoca > 0.4) {
         canvas.drawOval(
           Rect.fromCenter(
-              center: Offset(center.dx, center.dy + 42), width: 16, height: alturaBoca * 0.6),
+              center: Offset(center.dx, center.dy + 42),
+              width: 16,
+              height: alturaBoca * 0.6),
           linguaRosa,
         );
       }
@@ -483,7 +539,8 @@ class CachorroAvatarPainter extends CustomPainter {
         ..strokeWidth = 3
         ..strokeCap = StrokeCap.round;
       canvas.drawArc(
-        Rect.fromCenter(center: Offset(center.dx, center.dy + 30), width: 30, height: 16),
+        Rect.fromCenter(
+            center: Offset(center.dx, center.dy + 30), width: 30, height: 16),
         0.1 * pi,
         0.8 * pi,
         false,
@@ -492,7 +549,8 @@ class CachorroAvatarPainter extends CustomPainter {
     }
 
     canvas.drawArc(
-      Rect.fromCenter(center: Offset(center.dx, center.dy + 68), width: 70, height: 22),
+      Rect.fromCenter(
+          center: Offset(center.dx, center.dy + 68), width: 70, height: 22),
       0.1 * pi,
       0.8 * pi,
       false,

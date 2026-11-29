@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -19,44 +19,42 @@ class BelinhaApp extends StatelessWidget {
       title: 'B.E.L.I.N.H.A',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF070B14),
-        primaryColor: const Color(0xFF00E5FF),
+        scaffoldBackgroundColor: const Color(0xFF040B14),
       ),
-      home: const TelaPrincipalBelinha(),
+      home: const TelaJarvis(),
     );
   }
 }
 
-class TelaPrincipalBelinha extends StatefulWidget {
-  const TelaPrincipalBelinha({super.key});
+class TelaJarvis extends StatefulWidget {
+  const TelaJarvis({super.key});
 
   @override
-  State<TelaPrincipalBelinha> createState() => _TelaPrincipalBelinhaState();
+  State<TelaJarvis> createState() => _TelaJarvisState();
 }
 
-class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
-    with SingleTickerProviderStateMixin {
-  final String serverUrl = 'https://belinha-cerebro.onrender.com/conversar';
+class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateMixin {
+  final String _servidorUrl = 'https://belinha-cerebro.onrender.com/conversar';
 
-  late stt.SpeechToText _speech;
-  late FlutterTts _tts;
-  late AnimationController _animController;
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  final FlutterTts _tts = FlutterTts();
+  final TextEditingController _textoController = TextEditingController();
 
   bool _ouvindo = false;
-  bool _falando = false;
   bool _processando = false;
+  bool _falando = false;
   String _statusTexto = 'INICIALIZANDO SISTEMAS...';
-  String _ultimaFala = '';
-  String? _imagemBase64;
+  String _ultimaFala = 'Aguardando conexão com o núcleo, Senhor.';
+  Uint8List? _imagemGerada;
+
+  late AnimationController _animController;
 
   @override
   void initState() {
     super.initState();
-    _speech = stt.SpeechToText();
-    _tts = FlutterTts();
     _animController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 300),
+      duration: const Duration(seconds: 3),
     )..repeat(reverse: true);
 
     _inicializarTudo();
@@ -104,77 +102,74 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
   }
 
   Future<void> _iniciarBelinha() async {
-    await _enviarParaServidor('', evento: 'app_aberto', tentativas: 2);
+    await _enviarParaServidor('', evento: 'app_aberto');
   }
 
-  Future<void> _enviarParaServidor(String texto,
-      {String evento = 'conversa', int tentativas = 1}) async {
-    setState(() {
-      _processando = true;
-      _statusTexto = evento == 'app_aberto'
-          ? 'SINCRONIZANDO NOTÍCIAS DO DIA...'
-          : 'PROCESSANDO DADOS...';
-    });
+  Future<void> _enviarParaServidor(String mensagem, {String evento = 'conversa'}) async {
+    if (mounted) {
+      setState(() {
+        _processando = true;
+        _statusTexto = evento == 'app_aberto'
+            ? 'CONECTANDO AO NÚCLEO...'
+            : 'PROCESSANDO DADOS...';
+      });
+    }
 
-    for (int i = 0; i < tentativas; i++) {
+    for (int tentativa = 1; tentativa <= 2; tentativa++) {
       try {
-        final response = await http
+        final resposta = await http
             .post(
-              Uri.parse(serverUrl),
-              headers: {
-                'Content-Type': 'application/json; charset=UTF-8',
-                'Accept': 'application/json',
-              },
+              Uri.parse(_servidorUrl),
+              headers: {'Content-Type': 'application/json'},
               body: jsonEncode({
-                'texto': texto,
+                'texto': mensagem,
                 'evento': evento,
               }),
             )
-            .timeout(const Duration(seconds: 90));
+            .timeout(const Duration(seconds: 55));
 
-        if (response.statusCode == 200) {
-          final dados = jsonDecode(utf8.decode(response.bodyBytes));
-          final respostaTexto =
-              dados['resposta'] ?? 'Comando processado, Senhor.';
-          final imgB64 = dados['imagem_base64'];
+        if (resposta.statusCode == 200) {
+          final dados = jsonDecode(utf8.decode(resposta.bodyBytes));
+          final String respostaTexto = dados['resposta'] ?? '';
+          final String? imgBase64 = dados['imagem_base64'];
 
-          setState(() {
-            _imagemBase64 = imgB64;
-            _processando = false;
-          });
+          if (mounted) {
+            setState(() {
+              _processando = false;
+              if (imgBase64 != null && imgBase64.isNotEmpty) {
+                _imagemGerada = base64Decode(imgBase64);
+              }
+            });
+          }
 
           await _falar(respostaTexto);
           return;
-        } else {
-          if (i == tentativas - 1) {
-            setState(() {
-              _processando = false;
-              _statusTexto = 'ERRO HTTP ${response.statusCode}';
-              _ultimaFala = 'Erro ${response.statusCode}: ${response.body}';
-            });
-          }
         }
-      } on TimeoutException {
-        if (i == tentativas - 1) {
+      } catch (_) {
+        if (tentativa == 1 && mounted) {
           setState(() {
-            _processando = false;
-            _statusTexto = 'TEMPO ESGOTADO (TIMEOUT)';
-            _ultimaFala =
-                'O servidor demorou mais de 90 segundos para responder. Toque no microfone para tentar novamente.';
+            _statusTexto = 'DESPERTANDO SERVIDOR, AGUARDE...';
           });
-        }
-      } catch (e) {
-        if (i == tentativas - 1) {
-          setState(() {
-            _processando = false;
-            _statusTexto = 'FALHA DE REDE';
-            _ultimaFala = 'Detalhe técnico da conexão: $e';
-          });
-        } else {
           await Future.delayed(const Duration(seconds: 3));
         }
       }
     }
+
+    if (mounted) {
+      setState(() {
+        _processando = false;
+        _statusTexto = 'FALHA NA CONEXÃO';
+      });
+    }
+    await _falar('Senhor, não consegui alcançar meus servidores no momento. Tente novamente em instantes.');
+  }
+
+  void _enviarTextoDigitado() {
+    final texto = _textoController.text.trim();
+    if (texto.isEmpty || _processando) return;
+    _textoController.clear();
+    FocusScope.of(context).unfocus();
+    _enviarParaServidor(texto, evento: 'conversa');
   }
 
   Future<void> _alternarMicrofone() async {
@@ -190,11 +185,11 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
             if (mounted) setState(() => _ouvindo = false);
           }
         },
-        onError: (error) {
+        onError: (erro) {
           if (mounted) {
             setState(() {
               _ouvindo = false;
-              _statusTexto = 'ERRO NO MICROFONE: ${error.errorMsg}';
+              _statusTexto = 'ERRO NO MICROFONE';
             });
           }
         },
@@ -203,18 +198,18 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
       if (disponivel) {
         setState(() {
           _ouvindo = true;
-          _statusTexto = 'OUVINDO, SENHOR...';
+          _statusTexto = 'ESCUTANDO, SENHOR...';
         });
 
-        String textoCapturado = '';
-        await _speech.listen(
+        _speech.listen(
           localeId: 'pt_BR',
-          onResult: (result) {
-            textoCapturado = result.recognizedWords;
-            setState(() => _ultimaFala = 'Você: $textoCapturado');
-            if (result.finalResult && textoCapturado.isNotEmpty) {
+          onResult: (resultado) {
+            if (resultado.finalResult) {
               setState(() => _ouvindo = false);
-              _enviarParaServidor(textoCapturado);
+              final textoFalado = resultado.recognizedWords.trim();
+              if (textoFalado.isNotEmpty) {
+                _enviarParaServidor(textoFalado, evento: 'conversa');
+              }
             }
           },
         );
@@ -231,340 +226,224 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
   @override
   void dispose() {
     _animController.dispose();
-    _speech.stop();
+    _textoController.dispose();
     _tts.stop();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final Color corPrincipal = _ouvindo
+        ? const Color(0xFF00FFAA)
+        : (_falando ? const Color(0xFF00E5FF) : const Color(0xFF0099CC));
+
     return Scaffold(
       body: SafeArea(
-        child: Container(
-          decoration: const BoxDecoration(
-            gradient: RadialGradient(
-              center: Alignment(0, -0.2),
-              radius: 1.1,
-              colors: [Color(0xFF0E1D33), Color(0xFF050810)],
-            ),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           child: Column(
             children: [
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'B.E.L.I.N.H.A',
-                          style: TextStyle(
-                            color: Color(0xFF00E5FF),
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 4,
-                          ),
-                        ),
-                        Text(
-                          'SISTEMA DE ASSISTÊNCIA PESSOAL',
-                          style: TextStyle(
-                            color: Colors.white54,
-                            fontSize: 10,
-                            letterSpacing: 1.5,
-                          ),
-                        ),
-                      ],
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'B.E.L.I.N.H.A // OS',
+                    style: TextStyle(
+                      color: corPrincipal,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2.5,
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: corPrincipal.withOpacity(0.5)),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      _processando ? 'ONLINE • BUSCANDO' : 'ONLINE',
+                      style: TextStyle(color: corPrincipal, fontSize: 11),
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 12),
+
+              Text(
+                _statusTexto,
+                style: TextStyle(
+                  color: corPrincipal.withOpacity(0.85),
+                  fontSize: 12,
+                  letterSpacing: 1.8,
+                ),
+              ),
+
+              const Spacer(),
+
+              AnimatedBuilder(
+                animation: _animController,
+                builder: (context, child) {
+                  final double pulso = _falando
+                      ? (1.0 + _animController.value * 0.08)
+                      : (1.0 + _animController.value * 0.03);
+                  return Transform.scale(
+                    scale: pulso,
+                    child: Container(
+                      width: 195,
+                      height: 195,
                       decoration: BoxDecoration(
-                        border: Border.all(
-                            color: const Color(0xFF00E5FF).withOpacity(0.5)),
-                        borderRadius: BorderRadius.circular(20),
-                        color: const Color(0xFF00E5FF).withOpacity(0.1),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: corPrincipal, width: 3),
+                        boxShadow: [
+                          BoxShadow(
+                            color: corPrincipal.withOpacity(_falando ? 0.55 : 0.25),
+                            blurRadius: _falando ? 35 : 18,
+                            spreadRadius: _falando ? 6 : 2,
+                          ),
+                        ],
                       ),
-                      child: const Row(
+                      child: ClipOval(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Image.asset(
+                              'assets/belinha.png',
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Container(
+                                color: const Color(0xFF0A192F),
+                                child: Icon(Icons.pets, size: 80, color: corPrincipal),
+                              ),
+                            ),
+                            Container(
+                              decoration: BoxDecoration(
+                                gradient: RadialGradient(
+                                  colors: [
+                                    Colors.transparent,
+                                    corPrincipal.withOpacity(0.22),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+
+              const Spacer(),
+
+              if (_imagemGerada != null)
+                Container(
+                  height: 150,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: corPrincipal),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(13),
+                    child: Image.memory(_imagemGerada!, fit: BoxFit.cover),
+                  ),
+                ),
+
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 135),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0A192F).withOpacity(0.85),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: corPrincipal.withOpacity(0.35)),
+                ),
+                child: SingleChildScrollView(
+                  child: Text(
+                    _ultimaFala,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 14),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0A192F),
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(color: corPrincipal.withOpacity(0.5)),
+                      ),
+                      child: Row(
                         children: [
-                          Icon(Icons.circle,
-                              color: Colors.greenAccent, size: 8),
-                          SizedBox(width: 6),
-                          Text('ONLINE',
-                              style: TextStyle(
-                                  fontSize: 10, color: Colors.greenAccent)),
+                          Expanded(
+                            child: TextField(
+                              controller: _textoController,
+                              style: const TextStyle(color: Colors.white, fontSize: 14),
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _enviarTextoDigitado(),
+                              decoration: InputDecoration(
+                                hintText: 'Digite um comando para a Belinha...',
+                                hintStyle: TextStyle(
+                                  color: Colors.white.withOpacity(0.45),
+                                  fontSize: 13.5,
+                                ),
+                                border: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: _processando ? null : _enviarTextoDigitado,
+                            icon: Icon(Icons.send_rounded, color: corPrincipal),
+                            tooltip: 'Enviar comando',
+                          ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-              ),
-              Text(
-                _statusTexto,
-                style: const TextStyle(
-                  color: Color(0xFF00E5FF),
-                  fontSize: 12,
-                  letterSpacing: 2,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                flex: 5,
-                child: Center(
-                  child: AnimatedBuilder(
-                    animation: _animController,
-                    builder: (context, child) {
-                      double aberturaBoca = _falando
-                          ? (0.2 + _animController.value * 0.8)
-                          : 0.0;
-                      double pulso = (_falando || _ouvindo || _processando)
-                          ? (1.0 + _animController.value * 0.04)
-                          : 1.0;
-                      return Transform.scale(
-                        scale: pulso,
-                        child: CustomPaint(
-                          size: const Size(240, 240),
-                          painter: CachorroAvatarPainter(
-                            aberturaBoca: aberturaBoca,
-                            ouvindo: _ouvindo,
-                            processando: _processando,
-                          ),
-                        ),
-                      );
-                    },
                   ),
-                ),
-              ),
-              if (_imagemBase64 != null)
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
+                  const SizedBox(width: 12),
+                  GestureDetector(
+                    onTap: _processando ? null : _alternarMicrofone,
                     child: Container(
+                      width: 58,
+                      height: 58,
                       decoration: BoxDecoration(
-                        border: Border.all(
-                            color: const Color(0xFF00E5FF), width: 1.5),
+                        shape: BoxShape.circle,
+                        color: _ouvindo ? const Color(0xFF00FFAA) : const Color(0xFF0A192F),
+                        border: Border.all(color: corPrincipal, width: 2.5),
+                        boxShadow: [
+                          BoxShadow(
+                            color: corPrincipal.withOpacity(0.35),
+                            blurRadius: 15,
+                          ),
+                        ],
                       ),
-                      child: Image.memory(
-                        base64Decode(_imagemBase64!),
-                        height: 160,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  ),
-                ),
-              Expanded(
-                flex: 3,
-                child: Container(
-                  width: double.infinity,
-                  margin:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.04),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                        color: const Color(0xFF00E5FF).withOpacity(0.25)),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      _ultimaFala.isEmpty
-                          ? 'Conectando ao núcleo central...'
-                          : _ultimaFala,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        height: 1.4,
+                      child: Icon(
+                        _ouvindo ? Icons.mic : Icons.mic_none,
+                        size: 28,
+                        color: _ouvindo ? Colors.black : corPrincipal,
                       ),
                     ),
                   ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 24, top: 8),
-                child: GestureDetector(
-                  onTap: _alternarMicrofone,
-                  child: Container(
-                    width: 76,
-                    height: 76,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _ouvindo
-                          ? Colors.redAccent.withOpacity(0.25)
-                          : const Color(0xFF00E5FF).withOpacity(0.15),
-                      border: Border.all(
-                        color: _ouvindo
-                            ? Colors.redAccent
-                            : const Color(0xFF00E5FF),
-                        width: 2.5,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: (_ouvindo
-                                  ? Colors.redAccent
-                                  : const Color(0xFF00E5FF))
-                              .withOpacity(0.4),
-                          blurRadius: 20,
-                          spreadRadius: 2,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      _ouvindo ? Icons.stop_rounded : Icons.mic_rounded,
-                      color:
-                          _ouvindo ? Colors.redAccent : const Color(0xFF00E5FF),
-                      size: 36,
-                    ),
-                  ),
-                ),
+                ],
               ),
             ],
           ),
         ),
       ),
     );
-  }
-}
-
-class CachorroAvatarPainter extends CustomPainter {
-  final double aberturaBoca;
-  final bool ouvindo;
-  final bool processando;
-
-  CachorroAvatarPainter({
-    required this.aberturaBoca,
-    required this.ouvindo,
-    required this.processando,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-
-    final auraPaint = Paint()
-      ..color = (ouvindo ? Colors.redAccent : const Color(0xFF00E5FF))
-          .withOpacity(0.25)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3;
-    canvas.drawCircle(center, 112, auraPaint);
-
-    final brancoPelo = Paint()..color = const Color(0xFFF5F5F7);
-    final marromMancha = Paint()..color = const Color(0xFF6D432B);
-    final marromEscuro = Paint()..color = const Color(0xFF4A2B18);
-    final focinhoPreto = Paint()..color = const Color(0xFF1E1E24);
-    final linguaRosa = Paint()..color = const Color(0xFFFF6B8B);
-
-    final orelhaEsq = Path()
-      ..moveTo(center.dx - 55, center.dy - 40)
-      ..quadraticBezierTo(
-          center.dx - 95, center.dy - 20, center.dx - 75, center.dy + 35)
-      ..quadraticBezierTo(
-          center.dx - 50, center.dy + 20, center.dx - 45, center.dy - 10)
-      ..close();
-    canvas.drawPath(orelhaEsq, marromMancha);
-
-    final orelhaDir = Path()
-      ..moveTo(center.dx + 55, center.dy - 40)
-      ..quadraticBezierTo(
-          center.dx + 95, center.dy - 20, center.dx + 75, center.dy + 35)
-      ..quadraticBezierTo(
-          center.dx + 50, center.dy + 20, center.dx + 45, center.dy - 10)
-      ..close();
-    canvas.drawPath(orelhaDir, marromEscuro);
-
-    canvas.drawOval(
-      Rect.fromCenter(
-          center: Offset(center.dx, center.dy + 5), width: 135, height: 145),
-      brancoPelo,
-    );
-
-    canvas.drawOval(
-      Rect.fromCenter(
-          center: Offset(center.dx - 32, center.dy - 15), width: 46, height: 42),
-      marromMancha,
-    );
-
-    canvas.drawOval(
-      Rect.fromCenter(
-          center: Offset(center.dx + 42, center.dy + 22), width: 34, height: 30),
-      marromMancha,
-    );
-
-    final olhoPaint = Paint()..color = const Color(0xFF1A1412);
-    final brilhoOlho = Paint()..color = Colors.white;
-    canvas.drawCircle(Offset(center.dx - 28, center.dy - 14), 10, olhoPaint);
-    canvas.drawCircle(Offset(center.dx - 25, center.dy - 17), 3.5, brilhoOlho);
-
-    canvas.drawCircle(Offset(center.dx + 28, center.dy - 14), 10, olhoPaint);
-    canvas.drawCircle(Offset(center.dx + 31, center.dy - 17), 3.5, brilhoOlho);
-
-    canvas.drawOval(
-      Rect.fromCenter(
-          center: Offset(center.dx, center.dy + 26), width: 64, height: 48),
-      Paint()..color = Colors.white,
-    );
-
-    canvas.drawOval(
-      Rect.fromCenter(
-          center: Offset(center.dx, center.dy + 14), width: 24, height: 16),
-      focinhoPreto,
-    );
-
-    if (aberturaBoca > 0.05) {
-      double alturaBoca = 6 + (aberturaBoca * 20);
-      canvas.drawOval(
-        Rect.fromCenter(
-            center: Offset(center.dx, center.dy + 38),
-            width: 28,
-            height: alturaBoca),
-        Paint()..color = const Color(0xFF3A1218),
-      );
-      if (aberturaBoca > 0.4) {
-        canvas.drawOval(
-          Rect.fromCenter(
-              center: Offset(center.dx, center.dy + 42),
-              width: 16,
-              height: alturaBoca * 0.6),
-          linguaRosa,
-        );
-      }
-    } else {
-      final sorriso = Paint()
-        ..color = focinhoPreto.color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..strokeCap = StrokeCap.round;
-      canvas.drawArc(
-        Rect.fromCenter(
-            center: Offset(center.dx, center.dy + 30), width: 30, height: 16),
-        0.1 * pi,
-        0.8 * pi,
-        false,
-        sorriso,
-      );
-    }
-
-    canvas.drawArc(
-      Rect.fromCenter(
-          center: Offset(center.dx, center.dy + 68), width: 70, height: 22),
-      0.1 * pi,
-      0.8 * pi,
-      false,
-      Paint()
-        ..color = const Color(0xFF00E5FF)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 4,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CachorroAvatarPainter oldDelegate) {
-    return oldDelegate.aberturaBoca != aberturaBoca ||
-        oldDelegate.ouvindo != ouvindo ||
-        oldDelegate.processando != processando;
   }
 }

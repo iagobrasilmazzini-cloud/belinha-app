@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image_picker/image_picker.dart';
 
 void main() {
   runApp(const BelinhaApp());
@@ -39,6 +40,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
   final stt.SpeechToText _speech = stt.SpeechToText();
   final FlutterTts _tts = FlutterTts();
   final TextEditingController _textoController = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
 
   bool _ouvindo = false;
   bool _processando = false;
@@ -46,6 +48,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
   String _statusTexto = 'INICIALIZANDO SISTEMAS...';
   String _ultimaFala = 'Aguardando conexão com o núcleo, Senhor.';
   Uint8List? _imagemGerada;
+  Uint8List? _imagemSelecionada;
 
   late AnimationController _animController;
 
@@ -105,13 +108,75 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
     await _enviarParaServidor('', evento: 'app_aberto');
   }
 
+  Future<void> _selecionarImagem(ImageSource origem) async {
+    try {
+      final XFile? foto = await _picker.pickImage(
+        source: origem,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 80,
+      );
+      if (foto != null) {
+        final bytes = await foto.readAsBytes();
+        if (mounted) {
+          setState(() {
+            _imagemSelecionada = bytes;
+            _statusTexto = 'IMAGEM CARREGADA • PRONTA PARA ANÁLISE';
+          });
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _statusTexto = 'ERRO AO ACESSAR CÂMERA/GALERIA';
+        });
+      }
+    }
+  }
+
+  void _abrirMenuImagem() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF0A192F),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF00E5FF)),
+              title: const Text('Tirar foto com a câmera', style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _selecionarImagem(ImageSource.camera);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF00FFAA)),
+              title: const Text('Escolher imagem da galeria / arquivo', style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _selecionarImagem(ImageSource.gallery);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _enviarParaServidor(String mensagem, {String evento = 'conversa'}) async {
+    final Uint8List? fotoParaEnviar = _imagemSelecionada;
+    final String? fotoBase64 = fotoParaEnviar != null ? base64Encode(fotoParaEnviar) : null;
+
     if (mounted) {
       setState(() {
         _processando = true;
+        _imagemSelecionada = null;
         _statusTexto = evento == 'app_aberto'
             ? 'CONECTANDO AO NÚCLEO...'
-            : 'PROCESSANDO DADOS...';
+            : (fotoBase64 != null ? 'ANALISANDO IMAGEM...' : 'PROCESSANDO DADOS...');
       });
     }
 
@@ -124,6 +189,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
               body: jsonEncode({
                 'texto': mensagem,
                 'evento': evento,
+                'imagem_base64': fotoBase64,
               }),
             )
             .timeout(const Duration(seconds: 55));
@@ -166,7 +232,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
   void _enviarTextoDigitado() {
     final texto = _textoController.text.trim();
-    if (texto.isEmpty || _processando) return;
+    if ((texto.isEmpty && _imagemSelecionada == null) || _processando) return;
     _textoController.clear();
     FocusScope.of(context).unfocus();
     _enviarParaServidor(texto, evento: 'conversa');
@@ -207,7 +273,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
             if (resultado.finalResult) {
               setState(() => _ouvindo = false);
               final textoFalado = resultado.recognizedWords.trim();
-              if (textoFalado.isNotEmpty) {
+              if (textoFalado.isNotEmpty || _imagemSelecionada != null) {
                 _enviarParaServidor(textoFalado, evento: 'conversa');
               }
             }
@@ -291,8 +357,8 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                   return Transform.scale(
                     scale: pulso,
                     child: Container(
-                      width: 195,
-                      height: 195,
+                      width: 185,
+                      height: 185,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         border: Border.all(color: corPrincipal, width: 3),
@@ -336,9 +402,40 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
               const Spacer(),
 
+              if (_imagemSelecionada != null)
+                Container(
+                  height: 95,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A192F),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF00FFAA)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(_imagemSelecionada!, width: 80, height: 80, fit: BoxFit.cover),
+                      ),
+                      const SizedBox(width: 10),
+                      const Text(
+                        'Imagem anexada
+Envie ou fale sua pergunta',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, color: Colors.redAccent),
+                        onPressed: () => setState(() => _imagemSelecionada = null),
+                      ),
+                    ],
+                  ),
+                ),
+
               if (_imagemGerada != null)
                 Container(
-                  height: 150,
+                  height: 140,
                   margin: const EdgeInsets.only(bottom: 10),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(14),
@@ -352,7 +449,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
               Container(
                 width: double.infinity,
-                constraints: const BoxConstraints(maxHeight: 135),
+                constraints: const BoxConstraints(maxHeight: 130),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: const Color(0xFF0A192F).withOpacity(0.85),
@@ -385,6 +482,11 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                       ),
                       child: Row(
                         children: [
+                          IconButton(
+                            onPressed: _processando ? null : _abrirMenuImagem,
+                            icon: Icon(Icons.camera_alt_rounded, color: corPrincipal),
+                            tooltip: 'Enviar foto ou câmera',
+                          ),
                           Expanded(
                             child: TextField(
                               controller: _textoController,
@@ -392,14 +494,14 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                               textInputAction: TextInputAction.send,
                               onSubmitted: (_) => _enviarTextoDigitado(),
                               decoration: InputDecoration(
-                                hintText: 'Digite um comando para a Belinha...',
+                                hintText: 'Digite ou envie uma foto...',
                                 hintStyle: TextStyle(
                                   color: Colors.white.withOpacity(0.45),
                                   fontSize: 13.5,
                                 ),
                                 border: InputBorder.none,
                                 contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
+                                  horizontal: 6,
                                   vertical: 12,
                                 ),
                               ),
@@ -414,12 +516,12 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   GestureDetector(
                     onTap: _processando ? null : _alternarMicrofone,
                     child: Container(
-                      width: 58,
-                      height: 58,
+                      width: 56,
+                      height: 56,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: _ouvindo ? const Color(0xFF00FFAA) : const Color(0xFF0A192F),
@@ -433,7 +535,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                       ),
                       child: Icon(
                         _ouvindo ? Icons.mic : Icons.mic_none,
-                        size: 28,
+                        size: 26,
                         color: _ouvindo ? Colors.black : corPrincipal,
                       ),
                     ),

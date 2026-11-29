@@ -108,67 +108,72 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
     await _enviarParaServidor('', evento: 'app_aberto');
   }
 
-  Future<void> _selecionarImagem(ImageSource origem) async {
+  Future<void> _escolherImagem(ImageSource origem) async {
     try {
-      final XFile? foto = await _picker.pickImage(
+      final XFile? arquivo = await _picker.pickImage(
         source: origem,
         maxWidth: 1024,
         maxHeight: 1024,
         imageQuality: 80,
       );
-      if (foto != null) {
-        final bytes = await foto.readAsBytes();
+      if (arquivo != null) {
+        final bytes = await arquivo.readAsBytes();
         if (mounted) {
           setState(() {
             _imagemSelecionada = bytes;
-            _statusTexto = 'IMAGEM CARREGADA • PRONTA PARA ANÁLISE';
+            _statusTexto = 'IMAGEM CARREGADA, SENHOR';
           });
         }
       }
     } catch (_) {
       if (mounted) {
         setState(() {
-          _statusTexto = 'ERRO AO ACESSAR CÂMERA/GALERIA';
+          _statusTexto = 'ERRO AO ACESSAR IMAGEM';
         });
       }
     }
   }
 
-  void _abrirMenuImagem() {
+  void _abrirSeletorImagem() {
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF0A192F),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF00E5FF)),
-              title: const Text('Tirar foto com a câmera', style: TextStyle(color: Colors.white)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _selecionarImagem(ImageSource.camera);
-              },
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.camera_alt, color: Color(0xFF00E5FF)),
+                  title: const Text('Tirar foto com a câmera', style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _escolherImagem(ImageSource.camera);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_library, color: Color(0xFF00FFAA)),
+                  title: const Text('Escolher imagem da galeria', style: TextStyle(color: Colors.white)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _escolherImagem(ImageSource.gallery);
+                  },
+                ),
+              ],
             ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF00FFAA)),
-              title: const Text('Escolher imagem da galeria / arquivo', style: TextStyle(color: Colors.white)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _selecionarImagem(ImageSource.gallery);
-              },
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
   Future<void> _enviarParaServidor(String mensagem, {String evento = 'conversa'}) async {
     final Uint8List? fotoParaEnviar = _imagemSelecionada;
-    final String? fotoBase64 = fotoParaEnviar != null ? base64Encode(fotoParaEnviar) : null;
 
     if (mounted) {
       setState(() {
@@ -176,8 +181,16 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
         _imagemSelecionada = null;
         _statusTexto = evento == 'app_aberto'
             ? 'CONECTANDO AO NÚCLEO...'
-            : (fotoBase64 != null ? 'ANALISANDO IMAGEM...' : 'PROCESSANDO DADOS...');
+            : (fotoParaEnviar != null ? 'ANALISANDO IMAGEM...' : 'PROCESSANDO DADOS...');
       });
+    }
+
+    final Map<String, dynamic> corpo = {
+      'texto': mensagem,
+      'evento': evento,
+    };
+    if (fotoParaEnviar != null) {
+      corpo['imagem_base64'] = base64Encode(fotoParaEnviar);
     }
 
     for (int tentativa = 1; tentativa <= 2; tentativa++) {
@@ -186,11 +199,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
             .post(
               Uri.parse(_servidorUrl),
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'texto': mensagem,
-                'evento': evento,
-                'imagem_base64': fotoBase64,
-              }),
+              body: jsonEncode(corpo),
             )
             .timeout(const Duration(seconds: 55));
 
@@ -402,37 +411,6 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
               const Spacer(),
 
-              if (_imagemSelecionada != null)
-                Container(
-                  height: 95,
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0A192F),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFF00FFAA)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.memory(_imagemSelecionada!, width: 80, height: 80, fit: BoxFit.cover),
-                      ),
-                      const SizedBox(width: 10),
-                      const Text(
-                        'Imagem anexada
-Envie ou fale sua pergunta',
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close, color: Colors.redAccent),
-                        onPressed: () => setState(() => _imagemSelecionada = null),
-                      ),
-                    ],
-                  ),
-                ),
-
               if (_imagemGerada != null)
                 Container(
                   height: 140,
@@ -469,7 +447,42 @@ Envie ou fale sua pergunta',
                 ),
               ),
 
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
+
+              if (_imagemSelecionada != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A192F),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF00FFAA)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.memory(
+                          _imagemSelecionada!,
+                          width: 38,
+                          height: 38,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      const Text(
+                        'Imagem pronta para análise',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        onTap: () => setState(() => _imagemSelecionada = null),
+                        child: const Icon(Icons.close, color: Colors.redAccent, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
 
               Row(
                 children: [
@@ -483,7 +496,7 @@ Envie ou fale sua pergunta',
                       child: Row(
                         children: [
                           IconButton(
-                            onPressed: _processando ? null : _abrirMenuImagem,
+                            onPressed: _processando ? null : _abrirSeletorImagem,
                             icon: Icon(Icons.camera_alt_rounded, color: corPrincipal),
                             tooltip: 'Enviar foto ou câmera',
                           ),

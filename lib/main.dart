@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -42,19 +43,21 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
   final TextEditingController _textoController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
-  bool _speechPronto = false;
-  bool _escutaContinuaAtiva = true;
-  bool _ouvindoAtivamente = false;
-  bool _aguardandoComandoPosWake = false;
+  bool _speechInicializado = false;
+  bool _vigiliaAtiva = true;
+  bool _escutandoVigilia = false;
+  bool _escutandoComando = false;
   bool _processando = false;
   bool _falando = false;
 
   String _statusTexto = 'INICIALIZANDO SISTEMAS...';
   String _ultimaFala = 'Aguardando conexão com o núcleo, Senhor.';
   Uint8List? _imagemGerada;
-  Uint8List? _imagemSelecionada;
+  Uint8List? _imagemSelecionadaBytes;
+  String? _imagemSelecionadaBase64;
 
   late AnimationController _animController;
+  Timer? _timerVigilia;
 
   @override
   void initState() {
@@ -70,43 +73,54 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
   Future<void> _inicializarTudo() async {
     await _configurarVoz();
     await _inicializarSpeech();
+    _iniciarMonitorVigilia();
     await Future.delayed(const Duration(milliseconds: 600));
     await _iniciarBelinha();
   }
 
   Future<void> _inicializarSpeech() async {
     try {
-      _speechPronto = await _speech.initialize(
+      _speechInicializado = await _speech.initialize(
         onStatus: (status) {
+          if (!mounted) return;
           if (status == 'done' || status == 'notListening') {
-            if (mounted) {
-              setState(() => _ouvindoAtivamente = false);
-              if (_escutaContinuaAtiva && !_falando && !_processando) {
-                Future.delayed(const Duration(milliseconds: 500), () {
-                  if (mounted && _escutaContinuaAtiva && !_falando && !_processando && !_speech.isListening) {
-                    _iniciarCicloEscuta();
-                  }
-                });
+            setState(() {
+              _escutandoVigilia = false;
+              _escutandoComando = false;
+              if (!_falando && !_processando) {
+                _statusTexto = _vigiliaAtiva
+                    ? 'MODO VIGÍLIA ("EI, BELINHA")'
+                    : 'AGUARDANDO COMANDO, SENHOR';
               }
-            }
+            });
           }
         },
-        onError: (_) {
-          if (mounted) {
-            setState(() => _ouvindoAtivamente = false);
-            if (_escutaContinuaAtiva && !_falando && !_processando) {
-              Future.delayed(const Duration(seconds: 2), () {
-                if (mounted && _escutaContinuaAtiva && !_falando && !_processando && !_speech.isListening) {
-                  _iniciarCicloEscuta();
-                }
-              });
-            }
-          }
+        onError: (erro) {
+          if (!mounted) return;
+          setState(() {
+            _escutandoVigilia = false;
+            _escutandoComando = false;
+          });
         },
       );
     } catch (_) {
-      _speechPronto = false;
+      _speechInicializado = false;
     }
+  }
+
+  void _iniciarMonitorVigilia() {
+    _timerVigilia?.cancel();
+    _timerVigilia = Timer.periodic(const Duration(milliseconds: 1200), (_) {
+      if (!mounted) return;
+      if (_vigiliaAtiva &&
+          !_falando &&
+          !_processando &&
+          !_escutandoComando &&
+          !_escutandoVigilia &&
+          !_speech.isListening) {
+        _iniciarEscutaVigilia();
+      }
+    });
   }
 
   Future<void> _configurarVoz() async {
@@ -122,250 +136,179 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
       if (mounted) {
         setState(() {
           _falando = false;
-          _statusTexto = _escutaContinuaAtiva
-              ? 'MODO VIGÍLIA: DIGA "EI, BELINHA"'
+          _statusTexto = _vigiliaAtiva
+              ? 'MODO VIGÍLIA ("EI, BELINHA")'
               : 'AGUARDANDO COMANDO, SENHOR';
         });
-        if (_escutaContinuaAtiva) {
-          Future.delayed(const Duration(milliseconds: 450), () {
-            if (mounted && _escutaContinuaAtiva && !_falando && !_processando) {
-              _iniciarCicloEscuta();
-            }
-          });
-        }
       }
     });
-    _tts.setErrorHandler((_) {
+    _tts.setErrorHandler((msg) {
       if (mounted) setState(() => _falando = false);
     });
   }
 
+  Future<void> _pararQualquerEscuta() async {
+    try {
+      if (_speech.isListening) {
+        await _speech.stop();
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _escutandoVigilia = false;
+        _escutandoComando = false;
+      });
+    }
+  }
+
   Future<void> _falar(String texto) async {
     if (texto.isEmpty) return;
-    if (_speech.isListening) {
-      await _speech.stop();
-    }
+    await _pararQualquerEscuta();
     if (mounted) {
       setState(() {
         _ultimaFala = texto;
         _statusTexto = 'B.E.L.I.N.H.A FALANDO...';
         _falando = true;
-        _ouvindoAtivamente = false;
       });
     }
     await _tts.stop();
     await _tts.speak(texto);
+    if (mounted) {
+      setState(() {
+        _falando = false;
+        _statusTexto = _vigiliaAtiva
+            ? 'MODO VIGÍLIA ("EI, BELINHA")'
+            : 'AGUARDANDO COMANDO, SENHOR';
+      });
+    }
+  }
+
+  String? _extrairComandoAposWakeWord(String textoReconhecido) {
+    final lower = textoReconhecido.toLowerCase().trim();
+    final gatilhos = [
+      'ei belinha',
+      'ei, belinha',
+      'e belinha',
+      'ai belinha',
+      'hey belinha',
+      'oi belinha',
+      'belinha',
+    ];
+
+    for (final g in gatilhos) {
+      final idx = lower.indexOf(g);
+      if (idx != -1) {
+        final resto = textoReconhecido.substring(idx + g.length).replaceFirst(RegExp(r'^[,\s\.\!\?]+'), '').trim();
+        return resto;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _iniciarEscutaVigilia() async {
+    if (!_speechInicializado) {
+      await _inicializarSpeech();
+    }
+    if (!_speechInicializado || _falando || _processando || _escutandoComando) return;
+
+    try {
+      if (mounted) {
+        setState(() {
+          _escutandoVigilia = true;
+          _statusTexto = 'MODO VIGÍLIA ("EI, BELINHA")';
+        });
+      }
+
+      await _speech.listen(
+        localeId: 'pt_BR',
+        listenFor: const Duration(seconds: 25),
+        pauseFor: const Duration(seconds: 3),
+        partialResults: true,
+        cancelOnError: false,
+        onResult: (resultado) async {
+          if (!mounted) return;
+          final reconhecido = resultado.recognizedWords.trim();
+          if (reconhecido.isEmpty) return;
+
+          final comandoApos = _extrairComandoAposWakeWord(reconhecido);
+          if (comandoApos != null) {
+            if (mounted) {
+              setState(() {
+                _statusTexto = 'BELINHA ATIVADA! ESCUTANDO...';
+              });
+            }
+
+            if (resultado.finalResult) {
+              await _pararQualquerEscuta();
+              if (comandoApos.isNotEmpty) {
+                _enviarParaServidor(comandoApos, evento: 'conversa');
+              } else {
+                await _falar('Pois não, Senhor?');
+                await _iniciarEscutaComandoDireto();
+              }
+            }
+          }
+        },
+      );
+    } catch (_) {
+      if (mounted) setState(() => _escutandoVigilia = false);
+    }
+  }
+
+  Future<void> _iniciarEscutaComandoDireto() async {
+    await _pararQualquerEscuta();
+    if (_falando) {
+      await _tts.stop();
+      if (mounted) setState(() => _falando = false);
+    }
+
+    if (!_speechInicializado) {
+      await _inicializarSpeech();
+    }
+    if (!_speechInicializado) return;
+
+    if (mounted) {
+      setState(() {
+        _escutandoComando = true;
+        _statusTexto = 'ESCUTANDO COMANDO, SENHOR...';
+      });
+    }
+
+    await _speech.listen(
+      localeId: 'pt_BR',
+      listenFor: const Duration(seconds: 20),
+      pauseFor: const Duration(seconds: 3),
+      partialResults: false,
+      onResult: (resultado) async {
+        if (resultado.finalResult) {
+          await _pararQualquerEscuta();
+          final textoFalado = resultado.recognizedWords.trim();
+          if (textoFalado.isNotEmpty) {
+            _enviarParaServidor(textoFalado, evento: 'conversa');
+          }
+        }
+      },
+    );
   }
 
   Future<void> _iniciarBelinha() async {
     await _enviarParaServidor('', evento: 'app_aberto');
   }
 
-  String _extrairComandoWakeWord(String fraseBruta) {
-    final lower = fraseBruta.toLowerCase().trim();
-    final gatilhos = [
-      'ei belinha',
-      'ei, belinha',
-      'oi belinha',
-      'oi, belinha',
-      'olá belinha',
-      'ola belinha',
-      'ok belinha',
-      'belinha',
-    ];
-
-    for (final g in gatilhos) {
-      if (lower == g) {
-        return '__SO_CHAMOU__';
-      }
-      if (lower.startsWith('$g ')) {
-        return fraseBruta.substring(g.length).replaceFirst(RegExp(r'^[,.:;!?\s]+'), '').trim();
-      }
-      final idx = lower.indexOf(g);
-      if (idx != -1) {
-        final depois = fraseBruta.substring(idx + g.length).replaceFirst(RegExp(r'^[,.:;!?\s]+'), '').trim();
-        return depois.isNotEmpty ? depois : '__SO_CHAMOU__';
-      }
-    }
-    return '';
-  }
-
-  Future<void> _iniciarCicloEscuta({bool forcarComandoDireto = false}) async {
-    if (!_speechPronto) {
-      await _inicializarSpeech();
-    }
-    if (!_speechPronto || _falando || _processando) return;
-
-    if (forcarComandoDireto) {
-      _aguardandoComandoPosWake = true;
-    }
-
-    if (mounted) {
-      setState(() {
-        _ouvindoAtivamente = true;
-        _statusTexto = _aguardandoComandoPosWake
-            ? 'ESCUTANDO SEU COMANDO, SENHOR...'
-            : 'VIGÍLIA ATIVA • DIGA "EI, BELINHA"';
-      });
-    }
-
-    try {
-      await _speech.listen(
-        localeId: 'pt_BR',
-        listenFor: const Duration(seconds: 25),
-        pauseFor: const Duration(seconds: 3),
-        onResult: (resultado) {
-          if (!resultado.finalResult) return;
-
-          final falado = resultado.recognizedWords.trim();
-          if (mounted) setState(() => _ouvindoAtivamente = false);
-
-          if (falado.isEmpty) return;
-
-          if (_aguardandoComandoPosWake) {
-            _aguardandoComandoPosWake = false;
-            _enviarParaServidor(falado, evento: 'conversa');
-            return;
-          }
-
-          final comando = _extrairComandoWakeWord(falado);
-          if (comando == '__SO_CHAMOU__') {
-            _aguardandoComandoPosWake = true;
-            _falar('Pois não, Senhor?').then((_) {
-              if (mounted && _escutaContinuaAtiva) {
-                _iniciarCicloEscuta(forcarComandoDireto: true);
-              }
-            });
-          } else if (comando.isNotEmpty) {
-            _enviarParaServidor(comando, evento: 'conversa');
-          }
-        },
-      );
-    } catch (_) {
-      if (mounted) setState(() => _ouvindoAtivamente = false);
-    }
-  }
-
-  Future<void> _alternarVigilia() async {
-    if (_falando) {
-      await _tts.stop();
-      setState(() => _falando = false);
-    }
-
-    setState(() {
-      _escutaContinuaAtiva = !_escutaContinuaAtiva;
-      _aguardandoComandoPosWake = false;
-    });
-
-    if (_escutaContinuaAtiva) {
-      await _iniciarCicloEscuta();
-    } else {
-      await _speech.stop();
-      setState(() {
-        _ouvindoAtivamente = false;
-        _statusTexto = 'VIGÍLIA PAUSADA • TOQUE PARA OUVIR';
-      });
-    }
-  }
-
-  Future<void> _ativarEscutaImediata() async {
-    if (_falando) {
-      await _tts.stop();
-      setState(() => _falando = false);
-    }
-    if (_speech.isListening) {
-      await _speech.stop();
-    }
-    await _iniciarCicloEscuta(forcarComandoDireto: true);
-  }
-
-  Future<void> _escolherImagem() async {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF0A192F),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'SELECIONAR FONTE VISUAL',
-                style: TextStyle(
-                  color: Color(0xFF00E5FF),
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.5,
-                ),
-              ),
-              const SizedBox(height: 14),
-              ListTile(
-                leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF00FFAA)),
-                title: const Text('Tirar foto com a câmera', style: TextStyle(color: Colors.white)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _capturarImagem(ImageSource.camera);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF00E5FF)),
-                title: const Text('Escolher da galeria / arquivos', style: TextStyle(color: Colors.white)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _capturarImagem(ImageSource.gallery);
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _capturarImagem(ImageSource origem) async {
-    try {
-      final XFile? arquivo = await _picker.pickImage(
-        source: origem,
-        maxWidth: 1024,
-        imageQuality: 80,
-      );
-      if (arquivo != null) {
-        final bytes = await arquivo.readAsBytes();
-        if (mounted) {
-          setState(() {
-            _imagemSelecionada = bytes;
-            _statusTexto = 'IMAGEM CARREGADA • ENVIE OU FALE SUA PERGUNTA';
-          });
-        }
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _statusTexto = 'NÃO FOI POSSÍVEL ABRIR A CÂMERA');
-      }
-    }
-  }
-
   Future<void> _enviarParaServidor(String mensagem, {String evento = 'conversa'}) async {
-    if (_speech.isListening) {
-      await _speech.stop();
-    }
+    await _pararQualquerEscuta();
 
-    final Uint8List? fotoParaEnviar = _imagemSelecionada;
-
+    final String? imgParaEnviar = _imagemSelecionadaBase64;
     if (mounted) {
       setState(() {
         _processando = true;
-        _ouvindoAtivamente = false;
-        _imagemSelecionada = null;
+        _imagemSelecionadaBytes = null;
+        _imagemSelecionadaBase64 = null;
         _statusTexto = evento == 'app_aberto'
             ? 'CONECTANDO AO NÚCLEO...'
-            : (fotoParaEnviar != null ? 'ANALISANDO IMAGEM...' : 'PROCESSANDO DADOS...');
+            : 'PROCESSANDO DADOS...';
       });
     }
-
-    final String? imgB64 = fotoParaEnviar != null ? base64Encode(fotoParaEnviar) : null;
 
     for (int tentativa = 1; tentativa <= 2; tentativa++) {
       try {
@@ -376,7 +319,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
               body: jsonEncode({
                 'texto': mensagem,
                 'evento': evento,
-                'imagem_base64': imgB64,
+                'imagem_base64': imgParaEnviar,
               }),
             )
             .timeout(const Duration(seconds: 55));
@@ -384,13 +327,13 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
         if (resposta.statusCode == 200) {
           final dados = jsonDecode(utf8.decode(resposta.bodyBytes));
           final String respostaTexto = dados['resposta'] ?? '';
-          final String? imgGeradaB64 = dados['imagem_base64'];
+          final String? imgBase64 = dados['imagem_base64'];
 
           if (mounted) {
             setState(() {
               _processando = false;
-              if (imgGeradaB64 != null && imgGeradaB64.isNotEmpty) {
-                _imagemGerada = base64Decode(imgGeradaB64);
+              if (imgBase64 != null && imgBase64.isNotEmpty) {
+                _imagemGerada = base64Decode(imgBase64);
               }
             });
           }
@@ -400,7 +343,9 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
         }
       } catch (_) {
         if (tentativa == 1 && mounted) {
-          setState(() => _statusTexto = 'DESPERTANDO SERVIDOR, AGUARDE...');
+          setState(() {
+            _statusTexto = 'DESPERTANDO SERVIDOR, AGUARDE...';
+          });
           await Future.delayed(const Duration(seconds: 3));
         }
       }
@@ -417,33 +362,122 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
   void _enviarTextoDigitado() {
     final texto = _textoController.text.trim();
-    if ((texto.isEmpty && _imagemSelecionada == null) || _processando) return;
+    if ((texto.isEmpty && _imagemSelecionadaBase64 == null) || _processando) return;
     _textoController.clear();
     FocusScope.of(context).unfocus();
     _enviarParaServidor(texto, evento: 'conversa');
   }
 
+  Future<void> _escolherImagem(ImageSource origem) async {
+    try {
+      final XFile? arquivo = await _picker.pickImage(
+        source: origem,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 80,
+      );
+      if (arquivo != null) {
+        final bytes = await arquivo.readAsBytes();
+        if (mounted) {
+          setState(() {
+            _imagemSelecionadaBytes = bytes;
+            _imagemSelecionadaBase64 = base64Encode(bytes);
+            _statusTexto = 'IMAGEM PRONTA PARA ANÁLISE';
+          });
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _statusTexto = 'ERRO AO ABRIR CÂMERA/IMAGEM');
+      }
+    }
+  }
+
+  void _abrirMenuImagem() {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      _escolherImagem(ImageSource.gallery);
+      return;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF0A192F),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt, color: Color(0xFF00E5FF)),
+                title: const Text('Tirar foto agora', style: TextStyle(color: Colors.white)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _escolherImagem(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library, color: Color(0xFF00FFAA)),
+                title: const Text('Escolher da galeria', style: TextStyle(color: Colors.white)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _escolherImagem(ImageSource.gallery);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _alternarVigilia() async {
+    final novoEstado = !_vigiliaAtiva;
+    setState(() {
+      _vigiliaAtiva = novoEstado;
+      _statusTexto = novoEstado
+          ? 'MODO VIGÍLIA ("EI, BELINHA")'
+          : 'VIGÍLIA PAUSADA';
+    });
+    if (!novoEstado) {
+      await _pararQualquerEscuta();
+    } else {
+      await _iniciarEscutaVigilia();
+    }
+  }
+
+  Future<void> _alternarMicrofoneManual() async {
+    if (_escutandoComando) {
+      await _pararQualquerEscuta();
+      return;
+    }
+    await _iniciarEscutaComandoDireto();
+  }
+
   @override
   void dispose() {
+    _timerVigilia?.cancel();
     _animController.dispose();
     _textoController.dispose();
-    _speech.stop();
     _tts.stop();
+    _speech.stop();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Color corPrincipal = _aguardandoComandoPosWake
+    final bool ouvidoAtivo = _escutandoComando || _statusTexto.contains('ATIVADA');
+    final Color corPrincipal = ouvidoAtivo
         ? const Color(0xFF00FFAA)
-        : (_falando
-            ? const Color(0xFF00E5FF)
-            : (_escutaContinuaAtiva ? const Color(0xFF00B8D4) : const Color(0xFF546E7A)));
+        : (_falando ? const Color(0xFF00E5FF) : const Color(0xFF0099CC));
 
     return Scaffold(
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
           child: Column(
             children: [
               Row(
@@ -453,7 +487,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                     'B.E.L.I.N.H.A // OS',
                     style: TextStyle(
                       color: corPrincipal,
-                      fontSize: 15,
+                      fontSize: 16,
                       fontWeight: FontWeight.bold,
                       letterSpacing: 2.2,
                     ),
@@ -461,36 +495,21 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                   GestureDetector(
                     onTap: _alternarVigilia,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: _escutaContinuaAtiva
-                            ? const Color(0xFF00FFAA).withOpacity(0.12)
-                            : Colors.transparent,
+                        color: _vigiliaAtiva ? const Color(0xFF00FFAA).withOpacity(0.15) : Colors.transparent,
                         border: Border.all(
-                          color: _escutaContinuaAtiva
-                              ? const Color(0xFF00FFAA)
-                              : Colors.white30,
+                          color: _vigiliaAtiva ? const Color(0xFF00FFAA) : corPrincipal.withOpacity(0.5),
                         ),
                         borderRadius: BorderRadius.circular(20),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _escutaContinuaAtiva ? Icons.hearing : Icons.hearing_disabled,
-                            size: 13,
-                            color: _escutaContinuaAtiva ? const Color(0xFF00FFAA) : Colors.white54,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _escutaContinuaAtiva ? 'EI, BELINHA: ON' : 'EI, BELINHA: OFF',
-                            style: TextStyle(
-                              color: _escutaContinuaAtiva ? const Color(0xFF00FFAA) : Colors.white54,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        _vigiliaAtiva ? 'EI, BELINHA: ON' : 'EI, BELINHA: OFF',
+                        style: TextStyle(
+                          color: _vigiliaAtiva ? const Color(0xFF00FFAA) : corPrincipal,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
                   ),
@@ -501,7 +520,6 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
               Text(
                 _statusTexto,
-                textAlign: TextAlign.center,
                 style: TextStyle(
                   color: corPrincipal.withOpacity(0.9),
                   fontSize: 11.5,
@@ -527,9 +545,9 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                         border: Border.all(color: corPrincipal, width: 3),
                         boxShadow: [
                           BoxShadow(
-                            color: corPrincipal.withOpacity(_falando ? 0.55 : 0.25),
-                            blurRadius: _falando ? 35 : 18,
-                            spreadRadius: _falando ? 6 : 2,
+                            color: corPrincipal.withOpacity(_falando || ouvidoAtivo ? 0.55 : 0.25),
+                            blurRadius: _falando || ouvidoAtivo ? 35 : 18,
+                            spreadRadius: _falando || ouvidoAtivo ? 6 : 2,
                           ),
                         ],
                       ),
@@ -542,7 +560,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                               fit: BoxFit.cover,
                               errorBuilder: (_, __, ___) => Container(
                                 color: const Color(0xFF0A192F),
-                                child: Icon(Icons.pets, size: 75, color: corPrincipal),
+                                child: Icon(Icons.pets, size: 80, color: corPrincipal),
                               ),
                             ),
                             Container(
@@ -568,7 +586,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
               if (_imagemGerada != null)
                 Container(
                   height: 140,
-                  margin: const EdgeInsets.only(bottom: 8),
+                  margin: const EdgeInsets.only(bottom: 10),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: corPrincipal),
@@ -582,7 +600,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
               Container(
                 width: double.infinity,
                 constraints: const BoxConstraints(maxHeight: 130),
-                padding: const EdgeInsets.all(13),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: const Color(0xFF0A192F).withOpacity(0.85),
                   borderRadius: BorderRadius.circular(16),
@@ -594,7 +612,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 14,
+                      fontSize: 14.5,
                       height: 1.4,
                     ),
                   ),
@@ -603,10 +621,10 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
 
               const SizedBox(height: 10),
 
-              if (_imagemSelecionada != null)
+              if (_imagemSelecionadaBytes != null)
                 Container(
                   margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
                     color: const Color(0xFF0A192F),
                     borderRadius: BorderRadius.circular(12),
@@ -615,19 +633,29 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                   child: Row(
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.memory(_imagemSelecionada!, width: 42, height: 42, fit: BoxFit.cover),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(
+                          _imagemSelecionadaBytes!,
+                          width: 44,
+                          height: 44,
+                          fit: BoxFit.cover,
+                        ),
                       ),
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
-                          'Foto pronta! Envie ou diga sua pergunta',
+                          'Foto anexada. Envie ou fale sua pergunta.',
                           style: TextStyle(color: Colors.white70, fontSize: 12),
                         ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.close, color: Colors.redAccent, size: 20),
-                        onPressed: () => setState(() => _imagemSelecionada = null),
+                        onPressed: () {
+                          setState(() {
+                            _imagemSelecionadaBytes = null;
+                            _imagemSelecionadaBase64 = null;
+                          });
+                        },
                       ),
                     ],
                   ),
@@ -636,16 +664,16 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
               Row(
                 children: [
                   GestureDetector(
-                    onTap: _processando ? null : _escolherImagem,
+                    onTap: _processando ? null : _abrirMenuImagem,
                     child: Container(
                       width: 48,
                       height: 48,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: const Color(0xFF0A192F),
-                        border: Border.all(color: corPrincipal.withOpacity(0.7), width: 2),
+                        border: Border.all(color: corPrincipal.withOpacity(0.7), width: 1.8),
                       ),
-                      child: Icon(Icons.camera_alt_rounded, color: corPrincipal, size: 22),
+                      child: Icon(Icons.camera_alt_outlined, color: corPrincipal, size: 22),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -653,7 +681,7 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                     child: Container(
                       decoration: BoxDecoration(
                         color: const Color(0xFF0A192F),
-                        borderRadius: BorderRadius.circular(26),
+                        borderRadius: BorderRadius.circular(28),
                         border: Border.all(color: corPrincipal.withOpacity(0.5)),
                       ),
                       child: Row(
@@ -661,26 +689,26 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                           Expanded(
                             child: TextField(
                               controller: _textoController,
-                              style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                              style: const TextStyle(color: Colors.white, fontSize: 14),
                               textInputAction: TextInputAction.send,
                               onSubmitted: (_) => _enviarTextoDigitado(),
                               decoration: InputDecoration(
-                                hintText: 'Digite ou diga "Ei, Belinha"...',
+                                hintText: 'Digite ou diga "Ei Belinha"...',
                                 hintStyle: TextStyle(
                                   color: Colors.white.withOpacity(0.45),
-                                  fontSize: 12.5,
+                                  fontSize: 13,
                                 ),
                                 border: InputBorder.none,
                                 contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 14,
-                                  vertical: 11,
+                                  vertical: 12,
                                 ),
                               ),
                             ),
                           ),
                           IconButton(
                             onPressed: _processando ? null : _enviarTextoDigitado,
-                            icon: Icon(Icons.send_rounded, color: corPrincipal, size: 21),
+                            icon: Icon(Icons.send_rounded, color: corPrincipal),
                             tooltip: 'Enviar comando',
                           ),
                         ],
@@ -689,27 +717,25 @@ class _TelaJarvisState extends State<TelaJarvis> with SingleTickerProviderStateM
                   ),
                   const SizedBox(width: 8),
                   GestureDetector(
-                    onTap: _processando ? null : _ativarEscutaImediata,
+                    onTap: _processando ? null : _alternarMicrofoneManual,
                     child: Container(
                       width: 52,
                       height: 52,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: _aguardandoComandoPosWake
-                            ? const Color(0xFF00FFAA)
-                            : const Color(0xFF0A192F),
-                        border: Border.all(color: corPrincipal, width: 2.5),
+                        color: _escutandoComando ? const Color(0xFF00FFAA) : const Color(0xFF0A192F),
+                        border: Border.all(color: corPrincipal, width: 2.2),
                         boxShadow: [
                           BoxShadow(
                             color: corPrincipal.withOpacity(0.35),
-                            blurRadius: 12,
+                            blurRadius: 15,
                           ),
                         ],
                       ),
                       child: Icon(
-                        _ouvindoAtivamente ? Icons.mic : Icons.mic_none,
+                        _escutandoComando ? Icons.mic : Icons.mic_none,
                         size: 25,
-                        color: _aguardandoComandoPosWake ? Colors.black : corPrincipal,
+                        color: _escutandoComando ? Colors.black : corPrincipal,
                       ),
                     ),
                   ),

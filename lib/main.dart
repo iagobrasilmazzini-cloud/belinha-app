@@ -1,27 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
-import 'dart:typed_data';
-import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  if (!kIsWeb && Platform.isAndroid) {
-    FlutterForegroundTask.initCommunicationPort();
-  }
-  runApp(const BelinhaApp());
-}
+const String backendUrl = 'https://belinha-cerebro.onrender.com/conversar';
 
 @pragma('vm:entry-point')
 void startCallback() {
@@ -39,66 +29,10 @@ class BelinhaTaskHandler extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp) async {}
 }
 
-class MensagemChat {
-  final String papel;
-  final String texto;
-  final String? imagemBase64;
-  final String modoUsado;
-  final String horario;
-
-  MensagemChat({
-    required this.papel,
-    required this.texto,
-    this.imagemBase64,
-    this.modoUsado = 'NORMAL',
-    required this.horario,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'papel': papel,
-        'texto': texto,
-        'imagemBase64': imagemBase64,
-        'modoUsado': modoUsado,
-        'horario': horario,
-      };
-
-  factory MensagemChat.fromJson(Map<String, dynamic> json) => MensagemChat(
-        papel: json['papel'] ?? 'belinha',
-        texto: json['texto'] ?? '',
-        imagemBase64: json['imagemBase64'],
-        modoUsado: json['modoUsado'] ?? 'NORMAL',
-        horario: json['horario'] ?? '',
-      );
-}
-
-class ConversaSalva {
-  final String id;
-  String titulo;
-  String atualizadaEm;
-  List<MensagemChat> mensagens;
-
-  ConversaSalva({
-    required this.id,
-    required this.titulo,
-    required this.atualizadaEm,
-    required this.mensagens,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'titulo': titulo,
-        'atualizadaEm': atualizadaEm,
-        'mensagens': mensagens.map((m) => m.toJson()).toList(),
-      };
-
-  factory ConversaSalva.fromJson(Map<String, dynamic> json) => ConversaSalva(
-        id: json['id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
-        titulo: json['titulo'] ?? 'Nova Sessão',
-        atualizadaEm: json['atualizadaEm'] ?? '',
-        mensagens: (json['mensagens'] as List<dynamic>? ?? [])
-            .map((e) => MensagemChat.fromJson(Map<String, dynamic>.from(e)))
-            .toList(),
-      );
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  FlutterForegroundTask.initCommunicationPort();
+  runApp(const BelinhaApp());
 }
 
 class BelinhaApp extends StatelessWidget {
@@ -111,36 +45,95 @@ class BelinhaApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF040B14),
-        primaryColor: const Color(0xFF00E5FF),
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFF00E5FF),
           secondary: Color(0xFF00FF88),
-          surface: Color(0xFF081424),
         ),
       ),
-      home: const TelaPrincipalBelinha(),
+      home: const WithForegroundTask(child: BelinhaHomePage()),
     );
   }
 }
 
-class TelaPrincipalBelinha extends StatefulWidget {
-  const TelaPrincipalBelinha({super.key});
+class MensagemChat {
+  final String remetente; // 'usuario' ou 'belinha'
+  final String texto;
+  final String? imagemBase64;
+  final String modo;
+  final DateTime horario;
 
-  @override
-  State<TelaPrincipalBelinha> createState() => _TelaPrincipalBelinhaState();
+  MensagemChat({
+    required this.remetente,
+    required this.texto,
+    this.imagemBase64,
+    this.modo = 'normal',
+    DateTime? horario,
+  }) : horario = horario ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+        'remetente': remetente,
+        'texto': texto,
+        'imagemBase64': imagemBase64,
+        'modo': modo,
+        'horario': horario.toIso8601String(),
+      };
+
+  factory MensagemChat.fromJson(Map<String, dynamic> json) => MensagemChat(
+        remetente: json['remetente'] ?? 'belinha',
+        texto: json['texto'] ?? '',
+        imagemBase64: json['imagemBase64'],
+        modo: json['modo'] ?? 'normal',
+        horario: DateTime.tryParse(json['horario'] ?? '') ?? DateTime.now(),
+      );
 }
 
-class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
-    with SingleTickerProviderStateMixin {
-  final String _baseUrl = 'https://belinha-cerebro.onrender.com';
+class SessaoConversa {
+  final String id;
+  String titulo;
+  final DateTime criadaEm;
+  final List<MensagemChat> mensagens;
 
+  SessaoConversa({
+    required this.id,
+    required this.titulo,
+    DateTime? criadaEm,
+    List<MensagemChat>? mensagens,
+  })  : criadaEm = criadaEm ?? DateTime.now(),
+        mensagens = mensagens ?? [];
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'titulo': titulo,
+        'criadaEm': criadaEm.toIso8601String(),
+        'mensagens': mensagens.map((m) => m.toJson()).toList(),
+      };
+
+  factory SessaoConversa.fromJson(Map<String, dynamic> json) => SessaoConversa(
+        id: json['id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
+        titulo: json['titulo'] ?? 'Nova Sessão',
+        criadaEm: DateTime.tryParse(json['criadaEm'] ?? '') ?? DateTime.now(),
+        mensagens: (json['mensagens'] as List<dynamic>? ?? [])
+            .map((e) => MensagemChat.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class BelinhaHomePage extends StatefulWidget {
+  const BelinhaHomePage({super.key});
+
+  @override
+  State<BelinhaHomePage> createState() => _BelinhaHomePageState();
+}
+
+class _BelinhaHomePageState extends State<BelinhaHomePage>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final stt.SpeechToText _speech = stt.SpeechToText();
   final FlutterTts _tts = FlutterTts();
-  final ImagePicker _picker = ImagePicker();
-  final TextEditingController _textoController = TextEditingController();
+  final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  final ImagePicker _picker = ImagePicker();
 
-  late AnimationController _animController;
+  late AnimationController _pulseController;
   Timer? _vigiliaTimer;
 
   bool _speechDisponivel = false;
@@ -149,154 +142,153 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
   bool _processando = false;
   bool _falando = false;
 
-  bool _vozAtiva = true;
-  bool _eiBelinhaAtivo = true;
+  // Configurações centralizadas na aba de Configurações
+  bool _falaAtiva = true;
+  bool _wakeWordAtiva = true;
   bool _segundoPlanoAtivo = false;
   double _velocidadeVoz = 0.52;
 
-  String _modoCamera = 'NORMAL';
-  String _statusTexto = 'INICIALIZANDO NÚCLEOS...';
+  // Modos de Câmera / Visão (ficam junto da conversa)
+  String _modoCamera = 'normal'; // normal, termico, raiox, medicao, especulacao
+  String? _imagemPendenteBase64;
+
+  String _statusTexto = 'INICIALIZANDO SISTEMAS...';
   String _transcricaoParcial = '';
-  Uint8List? _imagemSelecionadaBytes;
-  String? _imagemSelecionadaBase64;
 
-  List<ConversaSalva> _conversas = [];
-  int _indiceConversaAtual = 0;
+  // Histórico de sessões e mensagens
+  List<SessaoConversa> _sessoes = [];
+  int _indiceSessaoAtual = 0;
 
-  ConversaSalva get _conversaAtual {
-    if (_conversas.isEmpty) {
-      _conversas.add(
-        ConversaSalva(
-          id: DateTime.now().millisecondsSinceEpoch.toString(),
-          titulo: 'Sessão Principal',
-          atualizadaEm: _horaAtual(),
-          mensagens: [],
-        ),
-      );
-    }
-    if (_indiceConversaAtual >= _conversas.length) {
-      _indiceConversaAtual = 0;
-    }
-    return _conversas[_indiceConversaAtual];
-  }
+  SessaoConversa get _sessaoAtual => _sessoes[_indiceSessaoAtual];
 
   @override
   void initState() {
     super.initState();
-    _animController = AnimationController(
+    WidgetsBinding.instance.addObserver(this);
+    _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 3),
-    )..repeat();
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
 
-    _inicializarSistema();
+    _sessoes = [
+      SessaoConversa(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        titulo: 'Sessão Principal',
+      ),
+    ];
+
+    _inicializarTudo();
   }
 
-  String _horaAtual() {
-    final agora = DateTime.now();
-    final h = agora.hour.toString().padLeft(2, '0');
-    final m = agora.minute.toString().padLeft(2, '0');
-    return '$h:$m';
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _vigiliaTimer?.cancel();
+    _pulseController.dispose();
+    _textController.dispose();
+    _scrollController.dispose();
+    _speech.stop();
+    _tts.stop();
+    super.dispose();
   }
 
-  Future<void> _inicializarSistema() async {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _wakeWordAtiva &&
+        !_ouvindoComando &&
+        !_processando &&
+        !_falando) {
+      _iniciarVigilia();
+    }
+  }
+
+  Future<File> _arquivoHistorico() async {
+    final dir = Directory.systemTemp;
+    return File('${dir.path}/belinha_sessoes_v14.json');
+  }
+
+  Future<void> _carregarHistoricoLocal() async {
+    try {
+      final arq = await _arquivoHistorico();
+      if (await arq.exists()) {
+        final raw = await arq.readAsString();
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        final lista = (decoded['sessoes'] as List<dynamic>? ?? [])
+            .map((e) => SessaoConversa.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+        if (lista.isNotEmpty) {
+          setState(() {
+            _sessoes = lista;
+            _indiceSessaoAtual = 0;
+            _falaAtiva = decoded['falaAtiva'] ?? true;
+            _wakeWordAtiva = decoded['wakeWordAtiva'] ?? true;
+            _velocidadeVoz = (decoded['velocidadeVoz'] ?? 0.52).toDouble();
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _salvarHistoricoLocal() async {
+    try {
+      final arq = await _arquivoHistorico();
+      final payload = {
+        'falaAtiva': _falaAtiva,
+        'wakeWordAtiva': _wakeWordAtiva,
+        'velocidadeVoz': _velocidadeVoz,
+        'sessoes': _sessoes.map((s) => s.toJson()).toList(),
+      };
+      await arq.writeAsString(jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  Future<void> _inicializarTudo() async {
     await _carregarHistoricoLocal();
     await _configurarTts();
     await _configurarSpeech();
-    if (!kIsWeb && Platform.isAndroid) {
-      _configurarForegroundTask();
-    }
-
     _iniciarMonitorVigilia();
-
-    if (_conversaAtual.mensagens.isEmpty) {
-      await _enviarParaBelinha(texto: '', evento: 'app_aberto', silenciosoUsuario: true);
-    } else {
-      setState(() {
-        _statusTexto = 'PRONTO, SENHOR';
-      });
-    }
-  }
-
-  void _configurarForegroundTask() {
-    FlutterForegroundTask.init(
-      androidNotificationOptions: AndroidNotificationOptions(
-        channelId: 'belinha_escute_channel',
-        channelName: 'B.E.L.I.N.H.A Escuta Ativa',
-        channelDescription: 'Mantém a B.E.L.I.N.H.A pronta em segundo plano.',
-        channelImportance: NotificationChannelImportance.LOW,
-        priority: NotificationPriority.LOW,
-      ),
-      iosNotificationOptions: const IOSNotificationOptions(),
-      foregroundTaskOptions: ForegroundTaskOptions(
-        eventAction: ForegroundTaskEventAction.repeat(5000),
-        autoRunOnBoot: false,
-        allowWakeLock: true,
-        allowWifiLock: true,
-      ),
-    );
-  }
-
-  Future<void> _alternarSegundoPlano(bool ativar) async {
-    if (kIsWeb || !Platform.isAndroid) {
-      setState(() => _segundoPlanoAtivo = ativar);
-      return;
-    }
-
-    if (ativar) {
-      await Permission.notification.request();
-      await Permission.ignoreBatteryOptimizations.request();
-      await FlutterForegroundTask.startService(
-        serviceId: 256,
-        notificationTitle: 'B.E.L.I.N.H.A // OPERACIONAL',
-        notificationText: 'Aguardando comando "Ei, Belinha"...',
-        callback: startCallback,
-      );
-    } else {
-      await FlutterForegroundTask.stopService();
-    }
-
-    setState(() => _segundoPlanoAtivo = ativar);
+    await _saudacaoInicial();
   }
 
   Future<void> _configurarTts() async {
     await _tts.setLanguage('pt-BR');
     await _tts.setSpeechRate(_velocidadeVoz);
     await _tts.setPitch(1.05);
-
     _tts.setStartHandler(() {
       if (mounted) {
         setState(() {
           _falando = true;
-          _statusTexto = 'TRANSMITINDO RESPOSTA...';
+          _statusTexto = 'B.E.L.I.N.H.A RESPONDENDO...';
         });
       }
     });
-
     _tts.setCompletionHandler(() {
       if (mounted) {
         setState(() {
           _falando = false;
-          _statusTexto = _eiBelinhaAtivo ? 'VIGÍLIA ATIVA ("EI, BELINHA")' : 'AGUARDANDO COMANDO';
+          _statusTexto = _wakeWordAtiva
+              ? 'MODO VIGÍLIA ("EI, BELINHA")'
+              : 'AGUARDANDO COMANDO, SENHOR';
         });
+        if (_wakeWordAtiva && !_ouvindoComando && !_processando) {
+          _iniciarVigilia();
+        }
       }
     });
-
-    _tts.setCancelHandler(() {
+    _tts.setErrorHandler((_) {
       if (mounted) {
-        setState(() {
-          _falando = false;
-          _statusTexto = 'AGUARDANDO COMANDO';
-        });
+        setState(() => _falando = false);
       }
     });
   }
 
   Future<void> _configurarSpeech() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      await Permission.microphone.request();
+    }
     try {
-      if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
-        await Permission.microphone.request();
-      }
-      final ok = await _speech.initialize(
+      _speechDisponivel = await _speech.initialize(
         onStatus: (status) {
           if (!mounted) return;
           if (status == 'done' || status == 'notListening') {
@@ -306,7 +298,7 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
             });
           }
         },
-        onError: (err) {
+        onError: (_) {
           if (!mounted) return;
           setState(() {
             _ouvindoComando = false;
@@ -314,119 +306,101 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
           });
         },
       );
-      if (mounted) {
-        setState(() => _speechDisponivel = ok);
-      }
-    } catch (_) {}
+    } catch (_) {
+      _speechDisponivel = false;
+    }
   }
 
   void _iniciarMonitorVigilia() {
     _vigiliaTimer?.cancel();
     _vigiliaTimer = Timer.periodic(const Duration(milliseconds: 1400), (_) {
       if (!mounted) return;
-      if (_eiBelinhaAtivo &&
+      if (_wakeWordAtiva &&
           _speechDisponivel &&
           !_ouvindoComando &&
           !_ouvindoVigilia &&
           !_processando &&
           !_falando) {
-        _iniciarEscutaVigilia();
+        _iniciarVigilia();
       }
     });
   }
 
-  Future<void> _iniciarEscutaVigilia() async {
-    if (_ouvindoComando || _ouvindoVigilia || _processando || _falando) return;
+  Future<void> _iniciarVigilia() async {
+    if (!_speechDisponivel || _ouvindoComando || _processando || _falando) {
+      return;
+    }
     try {
       setState(() {
         _ouvindoVigilia = true;
-        _statusTexto = 'VIGÍLIA ("EI, BELINHA")';
+        _statusTexto = 'MODO VIGÍLIA ("EI, BELINHA")';
       });
-
       await _speech.listen(
         localeId: 'pt_BR',
-        listenFor: const Duration(seconds: 20),
-        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.dictation,
         partialResults: true,
-        cancelOnError: true,
+        listenFor: const Duration(seconds: 25),
+        pauseFor: const Duration(seconds: 4),
         onResult: (result) {
-          if (!mounted) return;
-          final texto = result.recognizedWords.toLowerCase().trim();
-          if (texto.isEmpty) return;
+          if (!mounted || !_ouvindoVigilia) return;
+          final texto = result.recognizedWords.trim();
+          final lower = texto.toLowerCase();
 
-          setState(() {
-            _transcricaoParcial = texto;
-          });
-
-          final gatilhos = [
-            'ei belinha',
-            'ei, belinha',
-            'e belinha',
-            'ai belinha',
-            'hey belinha',
-            'oi belinha',
-            'belinha',
-          ];
-
-          String? gatilhoAchado;
-          for (final g in gatilhos) {
-            if (texto.contains(g)) {
-              gatilhoAchado = g;
-              break;
-            }
-          }
-
-          if (gatilhoAchado != null) {
-            final idx = texto.indexOf(gatilhoAchado);
-            final resto = texto.substring(idx + gatilhoAchado.length).trim();
-
-            if (result.finalResult) {
-              _aoDetectarWakeWord(resto);
+          if (lower.contains('belinha')) {
+            _ouvindoVigilia = false;
+            _speech.stop();
+            final limpo = texto
+                .replaceAll(
+                  RegExp(r'\b(ei|hey|oi|ai|e)?\s*belinha[,!\.\?]*\s*',
+                      caseSensitive: false),
+                  '',
+                )
+                .trim();
+            if (limpo.length >= 3) {
+              _enviarMensagem(limpo);
+            } else {
+              _responderChamadaWakeWord();
             }
           }
         },
       );
     } catch (_) {
-      if (mounted) setState(() => _ouvindoVigilia = false);
-    }
-  }
-
-  Future<void> _aoDetectarWakeWord(String comandoDireto) async {
-    await _speech.stop();
-    if (!mounted) return;
-
-    setState(() {
-      _ouvindoVigilia = false;
-      _transcricaoParcial = '';
-    });
-
-    if (comandoDireto.length >= 3) {
-      await _enviarParaBelinha(texto: comandoDireto);
-    } else {
-      if (_vozAtiva) {
-        setState(() => _falando = true);
-        await _tts.speak('Pois não, Senhor?');
-        await Future.delayed(const Duration(milliseconds: 1100));
-        if (mounted) setState(() => _falando = false);
+      if (mounted) {
+        setState(() => _ouvindoVigilia = false);
       }
-      await _iniciarEscutaComandoDireto();
     }
   }
 
-  Future<void> _iniciarEscutaComandoDireto() async {
+  Future<void> _responderChamadaWakeWord() async {
+    if (_falaAtiva) {
+      await _falarTexto('Pois não, Senhor?');
+      await Future.delayed(const Duration(milliseconds: 900));
+    }
+    if (mounted) {
+      await _iniciarEscutaComando();
+    }
+  }
+
+  Future<void> _iniciarEscutaComando() async {
+    if (_falando) {
+      await _tts.stop();
+      setState(() => _falando = false);
+    }
+    if (_ouvindoVigilia) {
+      _ouvindoVigilia = false;
+      await _speech.stop();
+      await Future.delayed(const Duration(milliseconds: 220));
+    }
+
     if (!_speechDisponivel) {
       await _configurarSpeech();
     }
-    if (!_speechDisponivel) return;
+    if (!_speechDisponivel) {
+      setState(() => _statusTexto = 'MICROFONE INDISPONÍVEL');
+      return;
+    }
 
-    await _tts.stop();
-    await _speech.stop();
-    await Future.delayed(const Duration(milliseconds: 220));
-
-    if (!mounted) return;
     setState(() {
-      _falando = false;
-      _ouvindoVigilia = false;
       _ouvindoComando = true;
       _transcricaoParcial = '';
       _statusTexto = 'OUVINDO O SENHOR...';
@@ -434,251 +408,132 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
 
     await _speech.listen(
       localeId: 'pt_BR',
+      listenMode: stt.ListenMode.dictation,
+      partialResults: true,
       listenFor: const Duration(seconds: 30),
       pauseFor: const Duration(seconds: 4),
-      partialResults: true,
       onResult: (result) {
         if (!mounted) return;
         setState(() {
           _transcricaoParcial = result.recognizedWords;
         });
-
-        if (result.finalResult) {
-          final falado = result.recognizedWords.trim();
+        if (result.finalResult && result.recognizedWords.trim().isNotEmpty) {
+          final falaFinal = result.recognizedWords.trim();
           setState(() {
             _ouvindoComando = false;
             _transcricaoParcial = '';
           });
-          if (falado.isNotEmpty) {
-            _enviarParaBelinha(texto: falado);
-          } else {
-            setState(() => _statusTexto = 'AGUARDANDO COMANDO');
-          }
+          _enviarMensagem(falaFinal);
         }
       },
     );
   }
 
-  Future<void> _pararEscutaManual() async {
+  Future<void> _pararEscutaComando() async {
     await _speech.stop();
-    if (!mounted) return;
     final textoCapturado = _transcricaoParcial.trim();
     setState(() {
       _ouvindoComando = false;
       _transcricaoParcial = '';
     });
     if (textoCapturado.isNotEmpty) {
-      await _enviarParaBelinha(texto: textoCapturado);
-    } else {
-      setState(() => _statusTexto = 'AGUARDANDO COMANDO');
+      _enviarMensagem(textoCapturado);
     }
   }
 
-  Future<void> _selecionarImagem(ImageSource origem) async {
-    try {
-      final XFile? arquivo = await _picker.pickImage(
-        source: origem,
-        maxWidth: 1280,
-        maxHeight: 1280,
-        imageQuality: 85,
-      );
-      if (arquivo == null) return;
-
-      final bytes = await arquivo.readAsBytes();
-      setState(() {
-        _imagemSelecionadaBytes = bytes;
-        _imagemSelecionadaBase64 = base64Encode(bytes);
-        _statusTexto = 'IMAGEM CARREGADA // MODO $_modoCamera';
-      });
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Não foi possível abrir a imagem: $e')),
-      );
-    }
-  }
-
-  void _abrirSeletorOrigemImagem() {
-    if (kIsWeb || Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      _selecionarImagem(ImageSource.gallery);
+  Future<void> _falarTexto(String texto) async {
+    if (!_falaAtiva || texto.trim().isEmpty) {
+      if (_wakeWordAtiva && !_ouvindoComando && !_processando) {
+        _iniciarVigilia();
+      }
       return;
     }
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF081424),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'ENTRADA ÓPTICA // B.E.L.I.N.H.A',
-                style: TextStyle(
-                  color: Color(0xFF00E5FF),
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.5,
-                ),
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                leading: const Icon(Icons.camera_alt, color: Color(0xFF00E5FF)),
-                title: const Text('Tirar Foto Agora (Câmera)'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _selecionarImagem(ImageSource.camera);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library, color: Color(0xFF00FF88)),
-                title: const Text('Escolher da Galeria'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _selecionarImagem(ImageSource.gallery);
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _mapearModoParaServidor() {
-    switch (_modoCamera) {
-      case 'MEDIR':
-        return 'medicao';
-      case 'ESPECULAR':
-        return 'especulacao';
-      case 'TÉRMICO':
-        return 'termico';
-      case 'RAIO-X':
-        return 'raiox';
-      default:
-        return 'normal';
+    if (_ouvindoVigilia || _ouvindoComando) {
+      _ouvindoVigilia = false;
+      _ouvindoComando = false;
+      await _speech.stop();
     }
+    await _tts.setSpeechRate(_velocidadeVoz);
+    await _tts.speak(texto);
   }
 
-  Future<void> _enviarParaBelinha({
-    required String texto,
-    String evento = 'conversa',
-    bool silenciosoUsuario = false,
-  }) async {
-    final textoLimpo = texto.trim();
-    final imgB64 = _imagemSelecionadaBase64;
-    final modoAtual = _modoCamera;
-
-    if (textoLimpo.isEmpty && imgB64 == null && evento == 'conversa') return;
-
-    await _speech.stop();
-    await _tts.stop();
-
-    if (!silenciosoUsuario) {
-      final msgUsuario = MensagemChat(
-        papel: 'usuario',
-        texto: textoLimpo.isNotEmpty
-            ? textoLimpo
-            : 'Analisar imagem no modo $modoAtual',
-        imagemBase64: imgB64,
-        modoUsado: modoAtual,
-        horario: _horaAtual(),
-      );
-
+  Future<void> _saudacaoInicial() async {
+    if (_sessaoAtual.mensagens.isNotEmpty) {
       setState(() {
-        _conversaAtual.mensagens.add(msgUsuario);
-        if (_conversaAtual.mensagens.length == 1 && textoLimpo.isNotEmpty) {
-          _conversaAtual.titulo = textoLimpo.length > 28
-              ? '${textoLimpo.substring(0, 28)}...'
-              : textoLimpo;
-        }
-        _conversaAtual.atualizadaEm = _horaAtual();
+        _statusTexto = _wakeWordAtiva
+            ? 'MODO VIGÍLIA ("EI, BELINHA")'
+            : 'SISTEMAS PRONTOS, SENHOR';
       });
-      _rolarParaFinal();
+      _rolarParaFim();
+      return;
     }
 
     setState(() {
       _processando = true;
-      _ouvindoVigilia = false;
-      _ouvindoComando = false;
-      _imagemSelecionadaBytes = null;
-      _imagemSelecionadaBase64 = null;
-      _statusTexto = 'PROCESSANDO NO NÚCLEO...';
+      _statusTexto = 'SINCRONIZANDO FONTES E MEMÓRIA...';
     });
 
     try {
       final resp = await http
           .post(
-            Uri.parse('$_baseUrl/conversar'),
+            Uri.parse(backendUrl),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'texto': textoLimpo,
-              'evento': evento,
-              'imagem_base64': imgB64,
-              'modo_visao': _mapearModoParaServidor(),
-            }),
+            body: jsonEncode({'texto': '', 'evento': 'app_aberto'}),
           )
-          .timeout(const Duration(seconds: 75));
-
-      String respostaTexto =
-          'Senhor, houve uma oscilação na comunicação com o núcleo.';
-      String? imagemGeradaB64;
+          .timeout(const Duration(seconds: 35));
 
       if (resp.statusCode == 200) {
-        final dados = jsonDecode(utf8.decode(resp.bodyBytes));
-        respostaTexto =
-            (dados['resposta'] ?? respostaTexto).toString().trim();
-        imagemGeradaB64 = dados['imagem_base64'];
+        final data = jsonDecode(utf8.decode(resp.bodyBytes));
+        final respostaTexto =
+            (data['resposta'] ?? 'Sistemas online, Senhor.').toString();
+        _adicionarMensagem('belinha', respostaTexto);
+        await _falarTexto(respostaTexto);
       }
-
-      if (!mounted) return;
-
-      setState(() {
-        _processando = false;
-        _conversaAtual.mensagens.add(
-          MensagemChat(
-            papel: 'belinha',
-            texto: respostaTexto,
-            imagemBase64: imagemGeradaB64,
-            modoUsado: modoAtual,
-            horario: _horaAtual(),
-          ),
-        );
-        _conversaAtual.atualizadaEm = _horaAtual();
-        _statusTexto = _vozAtiva ? 'TRANSMITINDO RESPOSTA...' : 'RESPOSTA EXIBIDA';
-      });
-
-      await _salvarHistoricoLocal();
-      _rolarParaFinal();
-
-      if (_vozAtiva && respostaTexto.isNotEmpty) {
-        await _tts.setSpeechRate(_velocidadeVoz);
-        await _tts.speak(respostaTexto);
+    } catch (_) {
+      const fallback = 'Sistemas online e prontos, Senhor.';
+      _adicionarMensagem('belinha', fallback);
+      await _falarTexto(fallback);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _processando = false;
+          _statusTexto = _wakeWordAtiva
+              ? 'MODO VIGÍLIA ("EI, BELINHA")'
+              : 'AGUARDANDO COMANDO, SENHOR';
+        });
       }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _processando = false;
-        _conversaAtual.mensagens.add(
-          MensagemChat(
-            papel: 'belinha',
-            texto:
-                'Senhor, o servidor está despertando ou oscilou no momento. Tente novamente em alguns segundos.',
-            horario: _horaAtual(),
-          ),
-        );
-        _statusTexto = 'FALHA DE CONEXÃO';
-      });
-      await _salvarHistoricoLocal();
-      _rolarParaFinal();
     }
   }
 
-  void _rolarParaFinal() {
-    Future.delayed(const Duration(milliseconds: 180), () {
+  void _adicionarMensagem(
+    String remetente,
+    String texto, {
+    String? imagemBase64,
+    String modo = 'normal',
+  }) {
+    setState(() {
+      if (_sessaoAtual.mensagens.isEmpty &&
+          remetente == 'usuario' &&
+          texto.trim().isNotEmpty) {
+        _sessaoAtual.titulo = texto.trim().length > 28
+            ? '${texto.trim().substring(0, 28)}...'
+            : texto.trim();
+      }
+      _sessaoAtual.mensagens.add(
+        MensagemChat(
+          remetente: remetente,
+          texto: texto,
+          imagemBase64: imagemBase64,
+          modo: modo,
+        ),
+      );
+    });
+    _salvarHistoricoLocal();
+    _rolarParaFim();
+  }
+
+  void _rolarParaFim() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,
@@ -689,609 +544,796 @@ class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha>
     });
   }
 
-  Future<File?> _obterArquivoHistorico() async {
-    if (kIsWeb) return null;
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/belinha_conversas_v13.json');
-  }
-
-  Future<void> _salvarHistoricoLocal() async {
-    try {
-      final file = await _obterArquivoHistorico();
-      if (file == null) return;
-      final listaJson = _conversas.map((c) => c.toJson()).toList();
-      await file.writeAsString(jsonEncode(listaJson));
-    } catch (_) {}
-  }
-
-  Future<void> _carregarHistoricoLocal() async {
-    try {
-      final file = await _obterArquivoHistorico();
-      if (file == null || !await file.exists()) return;
-      final conteudo = await file.readAsString();
-      final lista = jsonDecode(conteudo) as List<dynamic>;
-      if (lista.isNotEmpty && mounted) {
-        setState(() {
-          _conversas = lista
-              .map((e) => ConversaSalva.fromJson(Map<String, dynamic>.from(e)))
-              .toList();
-          _indiceConversaAtual = 0;
-        });
-      }
-    } catch (_) {}
-  }
-
-  void _criarNovaConversa() {
-    setState(() {
-      _conversas.insert(
-        0,
-        ConversaSalva(
-          id: DateTime.now().millisecondsSinceEpoch.toString(),
-          titulo: 'Nova Sessão (${_conversas.length + 1})',
-          atualizadaEm: _horaAtual(),
-          mensagens: [],
+  Future<void> _selecionarImagem() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      final escolha = await showModalBottomSheet<ImageSource>(
+        context: context,
+        backgroundColor: const Color(0xFF0A192F),
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading:
+                    const Icon(Icons.camera_alt, color: Color(0xFF00E5FF)),
+                title: const Text('Tirar Foto Agora'),
+                onTap: () => Navigator.pop(ctx, ImageSource.camera),
+              ),
+              ListTile(
+                leading:
+                    const Icon(Icons.photo_library, color: Color(0xFF00FF88)),
+                title: const Text('Escolher da Galeria'),
+                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+              ),
+            ],
+          ),
         ),
       );
-      _indiceConversaAtual = 0;
+      if (escolha == null) return;
+      final file = await _picker.pickImage(
+        source: escolha,
+        maxWidth: 1024,
+        imageQuality: 82,
+      );
+      if (file != null) {
+        final bytes = await file.readAsBytes();
+        setState(() => _imagemPendenteBase64 = base64Encode(bytes));
+      }
+    } else {
+      final file = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        imageQuality: 82,
+      );
+      if (file != null) {
+        final bytes = await file.readAsBytes();
+        setState(() => _imagemPendenteBase64 = base64Encode(bytes));
+      }
+    }
+  }
+
+  Future<void> _enviarMensagem([String? textoForcado]) async {
+    final texto = (textoForcado ?? _textController.text).trim();
+    final imgEnviar = _imagemPendenteBase64;
+    final modoEnviar = _modoCamera;
+
+    if (texto.isEmpty && imgEnviar == null) return;
+
+    _textController.clear();
+    setState(() {
+      _imagemPendenteBase64 = null;
+      _processando = true;
+      _statusTexto = 'PROCESSANDO DADOS...';
+    });
+
+    if (_ouvindoVigilia || _ouvindoComando) {
+      _ouvindoVigilia = false;
+      _ouvindoComando = false;
+      await _speech.stop();
+    }
+
+    final textoExibicao = texto.isNotEmpty
+        ? texto
+        : (modoEnviar == 'medicao'
+            ? 'Analisar e medir esta imagem'
+            : modoEnviar == 'especulacao'
+                ? 'Fazer especulação visual nesta imagem'
+                : 'Analisar esta imagem');
+
+    _adicionarMensagem(
+      'usuario',
+      textoExibicao,
+      imagemBase64: imgEnviar,
+      modo: modoEnviar,
+    );
+
+    try {
+      final resp = await http
+          .post(
+            Uri.parse(backendUrl),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'texto': textoExibicao,
+              'evento': 'conversa',
+              'modo': modoEnviar,
+              'imagem_base64': imgEnviar,
+            }),
+          )
+          .timeout(const Duration(seconds: 55));
+
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(resp.bodyBytes));
+        final respostaTexto =
+            (data['resposta'] ?? 'Sem resposta no momento, Senhor.').toString();
+        final imgResposta = data['imagem_base64'] as String?;
+
+        _adicionarMensagem(
+          'belinha',
+          respostaTexto,
+          imagemBase64: imgResposta,
+          modo: modoEnviar,
+        );
+        await _falarTexto(respostaTexto);
+      } else {
+        const msgErro =
+            'Senhor, houve uma instabilidade na comunicação com o núcleo.';
+        _adicionarMensagem('belinha', msgErro);
+        await _falarTexto(msgErro);
+      }
+    } catch (_) {
+      const msgTimeout =
+          'Senhor, o servidor demorou a responder. Tente novamente em instantes.';
+      _adicionarMensagem('belinha', msgTimeout);
+      await _falarTexto(msgTimeout);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _processando = false;
+          _statusTexto = _wakeWordAtiva
+              ? 'MODO VIGÍLIA ("EI, BELINHA")'
+              : 'AGUARDANDO COMANDO, SENHOR';
+        });
+      }
+    }
+  }
+
+  Future<void> _alternarSegundoPlano(bool ativar) async {
+    if (!(Platform.isAndroid || Platform.isIOS)) {
+      setState(() => _segundoPlanoAtivo = ativar);
+      return;
+    }
+    if (ativar) {
+      await Permission.notification.request();
+      FlutterForegroundTask.init(
+        androidNotificationOptions: AndroidNotificationOptions(
+          channelId: 'belinha_bg_channel',
+          channelName: 'B.E.L.I.N.H.A Escuta Ativa',
+          channelDescription: 'Mantém o sistema pronto em segundo plano',
+          channelImportance: NotificationChannelImportance.LOW,
+          priority: NotificationPriority.LOW,
+        ),
+        iosNotificationOptions: const IOSNotificationOptions(),
+        foregroundTaskOptions: ForegroundTaskOptions(
+          eventAction: ForegroundTaskEventAction.repeat(5000),
+          autoRunOnBoot: false,
+          allowWakeLock: true,
+          allowWifiLock: true,
+        ),
+      );
+      await FlutterForegroundTask.startService(
+        notificationTitle: 'B.E.L.I.N.H.A // Online',
+        notificationText: 'Escuta ativa em segundo plano, Senhor.',
+        callback: startCallback,
+      );
+      setState(() => _segundoPlanoAtivo = true);
+    } else {
+      await FlutterForegroundTask.stopService();
+      setState(() => _segundoPlanoAtivo = false);
+    }
+  }
+
+  void _criarNovaSessao() {
+    setState(() {
+      _sessoes.insert(
+        0,
+        SessaoConversa(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          titulo: 'Conversa ${_sessoes.length + 1}',
+        ),
+      );
+      _indiceSessaoAtual = 0;
     });
     _salvarHistoricoLocal();
   }
 
-  void _abrirPainelConfiguracoes() {
+  void _abrirConfiguracoes() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF071322),
       isScrollControlled: true,
+      backgroundColor: const Color(0xFF071324),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.tune, color: Color(0xFF00E5FF)),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'CONFIGURAÇÕES // B.E.L.I.N.H.A',
-                      style: TextStyle(
-                        color: Color(0xFF00E5FF),
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.4,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF00E5FF).withOpacity(0.4),
+                        borderRadius: BorderRadius.circular(4),
                       ),
                     ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white70),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
-                  ],
-                ),
-                const Divider(color: Colors.white12),
-                SwitchListTile(
-                  activeColor: const Color(0xFF00E5FF),
-                  secondary: Icon(
-                    _vozAtiva ? Icons.volume_up : Icons.volume_off,
-                    color: _vozAtiva ? const Color(0xFF00E5FF) : Colors.grey,
                   ),
-                  title: const Text('Fala da B.E.L.I.N.H.A'),
-                  subtitle: Text(
-                    _vozAtiva
-                        ? 'Ativada (responde em voz alta e texto)'
-                        : 'Desativada (modo silencioso apenas para leitura)',
-                    style: const TextStyle(fontSize: 12, color: Colors.white60),
-                  ),
-                  value: _vozAtiva,
-                  onChanged: (val) async {
-                    if (!val) await _tts.stop();
-                    setState(() => _vozAtiva = val);
-                    setModalState(() {});
-                  },
-                ),
-                SwitchListTile(
-                  activeColor: const Color(0xFF00FF88),
-                  secondary: Icon(
-                    Icons.hearing,
-                    color: _eiBelinhaAtivo ? const Color(0xFF00FF88) : Colors.grey,
-                  ),
-                  title: const Text('Ativação por Voz ("Ei, Belinha")'),
-                  subtitle: const Text(
-                    'Desperta automaticamente ao ouvir o nome dela',
-                    style: TextStyle(fontSize: 12, color: Colors.white60),
-                  ),
-                  value: _eiBelinhaAtivo,
-                  onChanged: (val) async {
-                    if (!val) await _speech.stop();
-                    setState(() {
-                      _eiBelinhaAtivo = val;
-                      _statusTexto =
-                          val ? 'VIGÍLIA ("EI, BELINHA")' : 'AGUARDANDO COMANDO';
-                    });
-                    setModalState(() {});
-                  },
-                ),
-                SwitchListTile(
-                  activeColor: const Color(0xFF00E5FF),
-                  secondary: Icon(
-                    Icons.shield_moon,
-                    color: _segundoPlanoAtivo
-                        ? const Color(0xFF00E5FF)
-                        : Colors.grey,
-                  ),
-                  title: const Text('Modo Segundo Plano (Android)'),
-                  subtitle: const Text(
-                    'Mantém o serviço ativo com notificação discreta',
-                    style: TextStyle(fontSize: 12, color: Colors.white60),
-                  ),
-                  value: _segundoPlanoAtivo,
-                  onChanged: (val) async {
-                    await _alternarSegundoPlano(val);
-                    setModalState(() {});
-                  },
-                ),
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 16),
+                  const Row(
                     children: [
+                      Icon(Icons.tune, color: Color(0xFF00E5FF)),
+                      SizedBox(width: 10),
                       Text(
-                        'Velocidade da Voz: ${(_velocidadeVoz * 2).toStringAsFixed(1)}x',
-                        style: const TextStyle(
-                            fontSize: 13, color: Colors.white70),
-                      ),
-                      Slider(
-                        value: _velocidadeVoz,
-                        min: 0.30,
-                        max: 0.80,
-                        activeColor: const Color(0xFF00E5FF),
-                        onChanged: (v) {
-                          setState(() => _velocidadeVoz = v);
-                          setModalState(() {});
-                        },
+                        'CONFIGURAÇÕES DO SISTEMA',
+                        style: TextStyle(
+                          color: Color(0xFF00E5FF),
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.4,
+                          fontSize: 15,
+                        ),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.redAccent,
-                      side: const BorderSide(color: Colors.redAccent),
+                  const SizedBox(height: 16),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF00E5FF),
+                    title: const Text('Fala da B.E.L.I.N.H.A (Áudio)'),
+                    subtitle: Text(
+                      _falaAtiva
+                          ? 'Ativada — ela responde em voz alta'
+                          : 'Desativada — modo silencioso (apenas leitura)',
+                      style: const TextStyle(color: Colors.white60, fontSize: 12),
                     ),
-                    icon: const Icon(Icons.delete_outline),
-                    label: const Text('Limpar Mensagens desta Sessão'),
-                    onPressed: () {
+                    value: _falaAtiva,
+                    onChanged: (val) async {
+                      if (!val) await _tts.stop();
                       setState(() {
-                        _conversaAtual.mensagens.clear();
+                        _falaAtiva = val;
+                        if (!val) _falando = false;
                       });
+                      setModalState(() {});
                       _salvarHistoricoLocal();
-                      Navigator.pop(ctx);
                     },
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF00FF88),
+                    title: const Text('Ativação por Voz ("Ei, Belinha")'),
+                    subtitle: Text(
+                      _wakeWordAtiva
+                          ? 'Modo Vigília ativo'
+                          : 'Pausado — use o botão do microfone',
+                      style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                    value: _wakeWordAtiva,
+                    onChanged: (val) async {
+                      setState(() => _wakeWordAtiva = val);
+                      setModalState(() {});
+                      if (val) {
+                        _iniciarVigilia();
+                      } else {
+                        _ouvindoVigilia = false;
+                        await _speech.stop();
+                      }
+                      _salvarHistoricoLocal();
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: const Color(0xFF00E5FF),
+                    title: const Text('Operação em Segundo Plano'),
+                    subtitle: const Text(
+                      'Mantém o serviço ativo com a tela apagada',
+                      style: TextStyle(color: Colors.white60, fontSize: 12),
+                    ),
+                    value: _segundoPlanoAtivo,
+                    onChanged: (val) async {
+                      await _alternarSegundoPlano(val);
+                      setModalState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Velocidade da Voz: ${(_velocidadeVoz * 100).round()}%',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  Slider(
+                    value: _velocidadeVoz,
+                    min: 0.30,
+                    max: 0.80,
+                    activeColor: const Color(0xFF00E5FF),
+                    onChanged: (v) {
+                      setState(() => _velocidadeVoz = v);
+                      setModalState(() {});
+                      _salvarHistoricoLocal();
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                        side: const BorderSide(color: Colors.redAccent),
+                      ),
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Limpar Conversa Atual'),
+                      onPressed: () {
+                        setState(() => _sessaoAtual.mensagens.clear());
+                        _salvarHistoricoLocal();
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _aplicarFiltroVisual(Widget imagemWidget, String modo) {
+    if (modo == 'termico') {
+      return Stack(
+        children: [
+          ColorFiltered(
+            colorFilter: const ColorFilter.matrix([
+              1.6, -0.4, -0.4, 0, 30,
+              -0.3, 1.4, -0.5, 0, 20,
+              -0.6, -0.5, 1.8, 0, 40,
+              0, 0, 0, 1, 0,
+            ]),
+            child: imagemWidget,
+          ),
+          Positioned(
+            top: 6,
+            left: 6,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              color: Colors.black87,
+              child: const Text(
+                'HUD TÉRMICO (SIMULAÇÃO)',
+                style: TextStyle(
+                  color: Colors.orangeAccent,
+                  fontSize: 9,
+                  fontWeight: FontWeight.bold,
                 ),
-              ],
+              ),
             ),
           ),
+        ],
+      );
+    }
+    if (modo == 'raiox') {
+      return Stack(
+        children: [
+          ColorFiltered(
+            colorFilter: const ColorFilter.matrix([
+              -0.5, -0.5, -0.5, 0, 210,
+              -0.2, 0.3, 0.7, 0, 140,
+              0.2, 0.7, 1.2, 0, 180,
+              0, 0, 0, 1, 0,
+            ]),
+            child: imagemWidget,
+          ),
+          Positioned(
+            top: 6,
+            left: 6,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              color: Colors.black87,
+              child: const Text(
+                'HUD RAIO-X / BLUEPRINT (SIMULAÇÃO)',
+                style: TextStyle(
+                  color: Color(0xFF00E5FF),
+                  fontSize: 9,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return imagemWidget;
+  }
+
+  Widget _buildDrawerHistorico() {
+    return Drawer(
+      backgroundColor: const Color(0xFF06101E),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  const Icon(Icons.history, color: Color(0xFF00E5FF)),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'MEMÓRIA DE SESSÕES',
+                      style: TextStyle(
+                        color: Color(0xFF00E5FF),
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.add_circle_outline,
+                        color: Color(0xFF00FF88)),
+                    tooltip: 'Nova Conversa',
+                    onPressed: () {
+                      _criarNovaSessao();
+                      Navigator.pop(context);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const Divider(color: Colors.white12, height: 1),
+            Expanded(
+              child: ListView.builder(
+                itemCount: _sessoes.length,
+                itemBuilder: (context, index) {
+                  final s = _sessoes[index];
+                  final selecionada = index == _indiceSessaoAtual;
+                  return ListTile(
+                    selected: selecionada,
+                    selectedTileColor:
+                        const Color(0xFF00E5FF).withOpacity(0.12),
+                    leading: Icon(
+                      Icons.chat_bubble_outline,
+                      size: 18,
+                      color: selecionada
+                          ? const Color(0xFF00E5FF)
+                          : Colors.white54,
+                    ),
+                    title: Text(
+                      s.titulo,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selecionada ? Colors.white : Colors.white70,
+                        fontSize: 13,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '${s.mensagens.length} mensagens',
+                      style:
+                          const TextStyle(color: Colors.white38, fontSize: 11),
+                    ),
+                    trailing: _sessoes.length > 1
+                        ? IconButton(
+                            icon: const Icon(Icons.close,
+                                size: 16, color: Colors.white38),
+                            onPressed: () {
+                              setState(() {
+                                _sessoes.removeAt(index);
+                                if (_indiceSessaoAtual >= _sessoes.length) {
+                                  _indiceSessaoAtual = _sessoes.length - 1;
+                                }
+                              });
+                              _salvarHistoricoLocal();
+                            },
+                          )
+                        : null,
+                    onTap: () {
+                      setState(() => _indiceSessaoAtual = index);
+                      Navigator.pop(context);
+                      _rolarParaFim();
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  ColorFilter? _obterColorFilterHUD(String modo) {
-    if (modo == 'TÉRMICO') {
-      return const ColorFilter.matrix(<double>[
-        1.6, -0.4, -0.4, 0, 30,
-        -0.3, 1.3, -0.5, 0, 10,
-        -0.8, -0.4, 1.8, 0, 60,
-        0, 0, 0, 1, 0,
-      ]);
-    }
-    if (modo == 'RAIO-X') {
-      return const ColorFilter.matrix(<double>[
-        -0.4, -0.4, -0.4, 0, 210,
-        -0.2, 0.2, 0.4, 0, 180,
-        0.2, 0.5, 0.9, 0, 255,
-        0, 0, 0, 1, 0,
-      ]);
-    }
-    return null;
+  Widget _buildSeletorModosCamera() {
+    final modos = [
+      {'id': 'normal', 'label': 'NORMAL', 'icon': Icons.visibility},
+      {'id': 'termico', 'label': 'TÉRMICO', 'icon': Icons.thermostat},
+      {'id': 'raiox', 'label': 'RAIO-X', 'icon': Icons.grid_on},
+      {'id': 'medicao', 'label': 'MEDIR', 'icon': Icons.straighten},
+      {'id': 'especulacao', 'label': 'ESPECULAR', 'icon': Icons.auto_fix_high},
+    ];
+
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: modos.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final m = modos[index];
+          final id = m['id'] as String;
+          final ativo = _modoCamera == id;
+          final corAtiva = id == 'termico'
+              ? Colors.orangeAccent
+              : id == 'medicao' || id == 'especulacao'
+                  ? const Color(0xFF00FF88)
+                  : const Color(0xFF00E5FF);
+
+          return InkWell(
+            onTap: () {
+              setState(() {
+                _modoCamera = (ativo && id != 'normal') ? 'normal' : id;
+              });
+            },
+            borderRadius: BorderRadius.circular(18),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: ativo
+                    ? corAtiva.withOpacity(0.18)
+                    : const Color(0xFF0A192F),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: ativo ? corAtiva : Colors.white12,
+                  width: ativo ? 1.4 : 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    m['icon'] as IconData,
+                    size: 14,
+                    color: ativo ? corAtiva : Colors.white60,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    m['label'] as String,
+                    style: TextStyle(
+                      color: ativo ? corAtiva : Colors.white70,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
-  Widget _aplicarFiltroVisual(Widget child, String modo) {
-    final filtro = _obterColorFilterHUD(modo);
-    if (filtro == null) return child;
-    return ColorFiltered(colorFilter: filtro, child: child);
-  }
-
-  @override
-  void dispose() {
-    _vigiliaTimer?.cancel();
-    _animController.dispose();
-    _textoController.dispose();
-    _scrollController.dispose();
-    _speech.stop();
-    _tts.stop();
-    super.dispose();
+  Widget _buildBalaoMensagem(MensagemChat msg) {
+    final ehUsuario = msg.remetente == 'usuario';
+    return Align(
+      alignment: ehUsuario ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 12),
+        padding: const EdgeInsets.all(12),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.82,
+        ),
+        decoration: BoxDecoration(
+          color: ehUsuario
+              ? const Color(0xFF00E5FF).withOpacity(0.14)
+              : const Color(0xFF0A192F),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: ehUsuario
+                ? const Color(0xFF00E5FF).withOpacity(0.45)
+                : Colors.white12,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  ehUsuario ? 'SENHOR' : 'B.E.L.I.N.H.A',
+                  style: TextStyle(
+                    color: ehUsuario
+                        ? const Color(0xFF00E5FF)
+                        : const Color(0xFF00FF88),
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                if (msg.modo != 'normal') ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: Colors.white10,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      msg.modo.toUpperCase(),
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 9),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (msg.imagemBase64 != null && msg.imagemBase64!.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: _aplicarFiltroVisual(
+                  Image.memory(
+                    base64Decode(msg.imagemBase64!),
+                    height: 180,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                  ),
+                  msg.modo,
+                ),
+              ),
+            ],
+            if (msg.texto.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              SelectableText(
+                msg.texto,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  height: 1.38,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final corAtiva = _ouvindoComando
+    final corNucleo = _ouvindoComando
         ? const Color(0xFF00FF88)
         : _processando
-            ? const Color(0xFFFFB300)
+            ? Colors.amberAccent
             : const Color(0xFF00E5FF);
 
     return Scaffold(
-      drawer: Drawer(
-        backgroundColor: const Color(0xFF06101E),
-        child: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-                child: Row(
-                  children: [
-                    const Icon(Icons.history, color: Color(0xFF00E5FF)),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: Text(
-                        'CONVERSAS ANTERIORES',
-                        style: TextStyle(
-                          color: Color(0xFF00E5FF),
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.2,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF00E5FF).withOpacity(0.18),
-                      foregroundColor: const Color(0xFF00E5FF),
-                      side: const BorderSide(color: Color(0xFF00E5FF)),
-                    ),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Nova Conversa'),
-                    onPressed: () {
-                      _criarNovaConversa();
-                      Navigator.pop(context);
-                    },
-                  ),
-                ),
-              ),
-              const Divider(color: Colors.white12),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: _conversas.length,
-                  itemBuilder: (ctx, i) {
-                    final conv = _conversas[i];
-                    final selecionada = i == _indiceConversaAtual;
-                    return ListTile(
-                      selected: selecionada,
-                      selectedTileColor:
-                          const Color(0xFF00E5FF).withOpacity(0.12),
-                      leading: Icon(
-                        Icons.chat_bubble_outline,
-                        size: 18,
-                        color: selecionada
-                            ? const Color(0xFF00E5FF)
-                            : Colors.white54,
-                      ),
-                      title: Text(
-                        conv.titulo,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: selecionada ? Colors.white : Colors.white70,
-                          fontSize: 14,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '${conv.mensagens.length} msgs • ${conv.atualizadaEm}',
-                        style: const TextStyle(
-                            fontSize: 11, color: Colors.white38),
-                      ),
-                      trailing: _conversas.length > 1
-                          ? IconButton(
-                              icon: const Icon(Icons.delete_outline,
-                                  size: 18, color: Colors.white38),
-                              onPressed: () {
-                                setState(() {
-                                  _conversas.removeAt(i);
-                                  if (_indiceConversaAtual >=
-                                      _conversas.length) {
-                                    _indiceConversaAtual = 0;
-                                  }
-                                });
-                                _salvarHistoricoLocal();
-                              },
-                            )
-                          : null,
-                      onTap: () {
-                        setState(() => _indiceConversaAtual = i);
-                        Navigator.pop(context);
-                        _rolarParaFinal();
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      drawer: _buildDrawerHistorico(),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF050E1A),
+        backgroundColor: const Color(0xFF06101E),
         elevation: 0,
-        centerTitle: true,
-        title: Column(
+        titleSpacing: 0,
+        title: Row(
           children: [
-            const Text(
-              'B.E.L.I.N.H.A',
-              style: TextStyle(
-                color: Color(0xFF00E5FF),
-                fontWeight: FontWeight.bold,
-                letterSpacing: 3,
-                fontSize: 16,
-              ),
+            AnimatedBuilder(
+              animation: _pulseController,
+              builder: (_, __) {
+                final escala = 0.88 + (_pulseController.value * 0.22);
+                return Transform.scale(
+                  scale: escala,
+                  child: Container(
+                    width: 14,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: corNucleo,
+                      boxShadow: [
+                        BoxShadow(
+                          color: corNucleo.withOpacity(0.7),
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
-            Text(
-              _statusTexto,
-              style: TextStyle(
-                color: corAtiva.withOpacity(0.85),
-                fontSize: 10,
-                letterSpacing: 1.2,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'B.E.L.I.N.H.A',
+                    style: TextStyle(
+                      color: Color(0xFF00E5FF),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      letterSpacing: 1.6,
+                    ),
+                  ),
+                  Text(
+                    _statusTexto,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white60,
+                      fontSize: 10,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.settings_outlined, color: Color(0xFF00E5FF)),
             tooltip: 'Configurações',
-            icon: const Icon(Icons.settings, color: Color(0xFF00E5FF)),
-            onPressed: _abrirPainelConfiguracoes,
+            onPressed: _abrirConfiguracoes,
           ),
         ],
       ),
       body: Column(
         children: [
-          // Reator Compacto + Transcrição ao Vivo
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-            decoration: const BoxDecoration(
-              color: Color(0xFF050E1A),
-              border: Border(
-                bottom: BorderSide(color: Color(0xFF0E2942), width: 1),
-              ),
-            ),
-            child: Row(
-              children: [
-                AnimatedBuilder(
-                  animation: _animController,
-                  builder: (_, __) {
-                    return CustomPaint(
-                      size: const Size(42, 42),
-                      painter: _ReatorMiniPainter(
-                        progresso: _animController.value,
-                        cor: corAtiva,
-                        ativo: _ouvindoComando || _falando || _processando,
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    _transcricaoParcial.isNotEmpty
-                        ? '"$_transcricaoParcial"'
-                        : (_processando
-                            ? 'Analisando dados e fontes...'
-                            : (_falando
-                                ? 'Reproduzindo resposta em áudio...'
-                                : 'Histórico sincronizado • Modo $_modoCamera')),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: _transcricaoParcial.isNotEmpty
-                          ? const Color(0xFF00FF88)
-                          : Colors.white60,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                if (_falando)
-                  IconButton(
-                    tooltip: 'Parar fala agora',
-                    icon: const Icon(Icons.stop_circle,
-                        color: Colors.redAccent, size: 24),
-                    onPressed: () => _tts.stop(),
-                  ),
-              ],
-            ),
-          ),
-
-          // Feed de Mensagens Anteriores (Chat Rolável)
+          // Feed de mensagens anteriores da conversa atual
           Expanded(
-            child: _conversaAtual.mensagens.isEmpty
+            child: _sessaoAtual.mensagens.isEmpty
                 ? Center(
-                    child: Text(
-                      'Nenhuma mensagem nesta sessão.
-Fale, digite ou envie uma imagem, Senhor.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Colors.white.withOpacity(0.35),
-                        fontSize: 13,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.blur_circular,
+                          size: 64,
+                          color: corNucleo.withOpacity(0.65),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Fale, digite ou envie uma imagem, Senhor.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white60, fontSize: 14),
+                        ),
+                      ],
                     ),
                   )
                 : ListView.builder(
                     controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-                    itemCount: _conversaAtual.mensagens.length,
-                    itemBuilder: (ctx, index) {
-                      final msg = _conversaAtual.mensagens[index];
-                      final isUser = msg.papel == 'usuario';
-
-                      return Align(
-                        alignment: isUser
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(vertical: 5),
-                          padding: const EdgeInsets.all(12),
-                          constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.82,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isUser
-                                ? const Color(0xFF0B2942)
-                                : const Color(0xFF081626),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: isUser
-                                  ? const Color(0xFF00E5FF).withOpacity(0.45)
-                                  : const Color(0xFF153759),
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    isUser ? 'SENHOR' : 'B.E.L.I.N.H.A',
-                                    style: TextStyle(
-                                      color: isUser
-                                          ? const Color(0xFF00FF88)
-                                          : const Color(0xFF00E5FF),
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                      letterSpacing: 1.1,
-                                    ),
-                                  ),
-                                  if (msg.modoUsado != 'NORMAL') ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 5, vertical: 1),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF00E5FF)
-                                            .withOpacity(0.15),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        msg.modoUsado,
-                                        style: const TextStyle(
-                                          color: Color(0xFF00E5FF),
-                                          fontSize: 9,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    msg.horario,
-                                    style: const TextStyle(
-                                      color: Colors.white38,
-                                      fontSize: 10,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (msg.imagemBase64 != null &&
-                                  msg.imagemBase64!.isNotEmpty) ...[
-                                const SizedBox(height: 8),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Stack(
-                                    children: [
-                                      _aplicarFiltroVisual(
-                                        Image.memory(
-                                          base64Decode(msg.imagemBase64!),
-                                          fit: BoxFit.cover,
-                                        ),
-                                        isUser ? msg.modoUsado : 'NORMAL',
-                                      ),
-                                      if (isUser &&
-                                          (msg.modoUsado == 'TÉRMICO' ||
-                                              msg.modoUsado == 'RAIO-X'))
-                                        Positioned(
-                                          bottom: 6,
-                                          right: 6,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: Colors.black87,
-                                              borderRadius:
-                                                  BorderRadius.circular(4),
-                                            ),
-                                            child: Text(
-                                              'SIMULAÇÃO HUD: ${msg.modoUsado}',
-                                              style: const TextStyle(
-                                                color: Color(0xFF00E5FF),
-                                                fontSize: 9,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 6),
-                              SelectableText(
-                                msg.texto,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14,
-                                  height: 1.38,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: _sessaoAtual.mensagens.length,
+                    itemBuilder: (context, index) =>
+                        _buildBalaoMensagem(_sessaoAtual.mensagens[index]),
                   ),
           ),
 
-          // Pré-visualização da Imagem Selecionada com Filtro HUD ao Vivo
-          if (_imagemSelecionadaBytes != null)
+          // Transcrição ao vivo quando estiver falando
+          if (_ouvindoComando && _transcricaoParcial.isNotEmpty)
             Container(
-              margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              width: double.infinity,
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: const Color(0xFF091B2E),
-                borderRadius: BorderRadius.circular(12),
+                color: const Color(0xFF00FF88).withOpacity(0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFF00FF88)),
+              ),
+              child: Text(
+                _transcricaoParcial,
+                style: const TextStyle(color: Color(0xFF00FF88), fontSize: 13),
+              ),
+            ),
+
+          // Pré-visualização da foto selecionada (com filtro Térmico/Raio-X ao vivo)
+          if (_imagemPendenteBase64 != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A192F),
+                borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: const Color(0xFF00E5FF)),
               ),
               child: Row(
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(6),
                     child: _aplicarFiltroVisual(
                       Image.memory(
-                        _imagemSelecionadaBytes!,
+                        base64Decode(_imagemPendenteBase64!),
                         width: 64,
                         height: 64,
                         fit: BoxFit.cover,
@@ -1299,93 +1341,54 @@ Fale, digite ou envie uma imagem, Senhor.',
                       _modoCamera,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'IMAGEM PRONTA // MODO $_modoCamera',
-                          style: const TextStyle(
-                            color: Color(0xFF00E5FF),
-                            fontWeight: FontWeight.bold,
-                            fontSize: 11,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          _modoCamera == 'TÉRMICO' || _modoCamera == 'RAIO-X'
-                              ? 'Filtro visual HUD aplicado (simulação).'
-                              : 'Digite ou fale o que deseja analisar.',
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 11),
-                        ),
-                      ],
+                    child: Text(
+                      'Imagem pronta (${_modoCamera.toUpperCase()}). Descreva o que deseja analisar ou envie.',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.redAccent),
-                    onPressed: () {
-                      setState(() {
-                        _imagemSelecionadaBytes = null;
-                        _imagemSelecionadaBase64 = null;
-                      });
-                    },
+                    onPressed: () =>
+                        setState(() => _imagemPendenteBase64 = null),
                   ),
                 ],
               ),
             ),
 
-          // Faixa de Modos de Câmera / Visão (único controle junto da conversa)
-          Container(
-            height: 40,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            color: const Color(0xFF050E1A),
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                _chipModoCamera('NORMAL', Icons.visibility),
-                _chipModoCamera('TÉRMICO', Icons.thermostat),
-                _chipModoCamera('RAIO-X', Icons.grid_on),
-                _chipModoCamera('MEDIR', Icons.straighten),
-                _chipModoCamera('ESPECULAR', Icons.architecture),
-              ],
-            ),
-          ),
+          // Faixa de Modos de Câmera / Visão (única config junto da conversa)
+          const SizedBox(height: 4),
+          _buildSeletorModosCamera(),
+          const SizedBox(height: 8),
 
-          // Barra Inferior: Câmera + Caixa de Texto + Microfone
+          // Barra inferior: Câmera + Texto + Enviar + Microfone
           Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
             decoration: const BoxDecoration(
-              color: Color(0xFF06111F),
-              border: Border(
-                top: BorderSide(color: Color(0xFF0E2942), width: 1),
-              ),
+              color: Color(0xFF06101E),
+              border: Border(top: BorderSide(color: Colors.white12)),
             ),
             child: SafeArea(
               top: false,
               child: Row(
                 children: [
                   IconButton(
-                    tooltip: 'Câmera / Galeria',
-                    icon: const Icon(Icons.camera_alt,
-                        color: Color(0xFF00E5FF), size: 26),
-                    onPressed: _abrirSeletorOrigemImagem,
+                    icon: const Icon(Icons.camera_alt_outlined,
+                        color: Color(0xFF00E5FF)),
+                    tooltip: 'Câmera ou Galeria',
+                    onPressed: _selecionarImagem,
                   ),
                   Expanded(
                     child: TextField(
-                      controller: _textoController,
+                      controller: _textController,
                       style: const TextStyle(color: Colors.white, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: _modoCamera == 'MEDIR'
-                            ? 'Ex: Meça largura, altura e volume...'
-                            : (_modoCamera == 'ESPECULAR'
-                                ? 'Ex: Coloque uma TV de 65" na parede...'
-                                : 'Digite ou fale com a B.E.L.I.N.H.A...'),
-                        hintStyle: const TextStyle(
-                            color: Colors.white38, fontSize: 13),
+                        hintText: 'Comando ou pergunta...',
+                        hintStyle: const TextStyle(color: Colors.white38),
                         filled: true,
-                        fillColor: const Color(0xFF0A1B2E),
+                        fillColor: const Color(0xFF0A192F),
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 10),
                         border: OutlineInputBorder(
@@ -1393,57 +1396,37 @@ Fale, digite ou envie uma imagem, Senhor.',
                           borderSide: BorderSide.none,
                         ),
                       ),
-                      onSubmitted: (val) {
-                        if (val.trim().isNotEmpty ||
-                            _imagemSelecionadaBase64 != null) {
-                          _textoController.clear();
-                          _enviarParaBelinha(texto: val);
-                        }
-                      },
+                      onSubmitted: (_) => _enviarMensagem(),
                     ),
                   ),
                   const SizedBox(width: 6),
                   IconButton(
-                    tooltip: 'Enviar',
                     icon: const Icon(Icons.send, color: Color(0xFF00E5FF)),
-                    onPressed: () {
-                      final val = _textoController.text;
-                      if (val.trim().isNotEmpty ||
-                          _imagemSelecionadaBase64 != null) {
-                        _textoController.clear();
-                        _enviarParaBelinha(texto: val);
-                      }
-                    },
+                    onPressed: () => _enviarMensagem(),
                   ),
                   GestureDetector(
-                    onTap: () {
-                      if (_ouvindoComando) {
-                        _pararEscutaManual();
-                      } else {
-                        _iniciarEscutaComandoDireto();
-                      }
-                    },
+                    onTap: _ouvindoComando
+                        ? _pararEscutaComando
+                        : _iniciarEscutaComando,
                     child: Container(
                       width: 44,
                       height: 44,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: _ouvindoComando
-                            ? const Color(0xFF00FF88).withOpacity(0.25)
+                            ? const Color(0xFF00FF88)
                             : const Color(0xFF00E5FF).withOpacity(0.18),
                         border: Border.all(
                           color: _ouvindoComando
                               ? const Color(0xFF00FF88)
                               : const Color(0xFF00E5FF),
-                          width: 2,
                         ),
                       ),
                       child: Icon(
                         _ouvindoComando ? Icons.stop : Icons.mic,
                         color: _ouvindoComando
-                            ? const Color(0xFF00FF88)
+                            ? Colors.black
                             : const Color(0xFF00E5FF),
-                        size: 22,
                       ),
                     ),
                   ),
@@ -1455,87 +1438,4 @@ Fale, digite ou envie uma imagem, Senhor.',
       ),
     );
   }
-
-  Widget _chipModoCamera(String modo, IconData icone) {
-    final ativo = _modoCamera == modo;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: ChoiceChip(
-        avatar: Icon(
-          icone,
-          size: 14,
-          color: ativo ? Colors.black : const Color(0xFF00E5FF),
-        ),
-        label: Text(
-          modo,
-          style: TextStyle(
-            color: ativo ? Colors.black : const Color(0xFF00E5FF),
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        selected: ativo,
-        selectedColor: const Color(0xFF00E5FF),
-        backgroundColor: const Color(0xFF0A1B2E),
-        side: BorderSide(
-          color: ativo ? const Color(0xFF00E5FF) : const Color(0xFF153759),
-        ),
-        onSelected: (selecionado) {
-          setState(() {
-            _modoCamera = selecionado ? modo : 'NORMAL';
-            _statusTexto = 'MODO $_modoCamera ATIVADO';
-          });
-        },
-      ),
-    );
-  }
-}
-
-class _ReatorMiniPainter extends CustomPainter {
-  final double progresso;
-  final Color cor;
-  final bool ativo;
-
-  _ReatorMiniPainter({
-    required this.progresso,
-    required this.cor,
-    required this.ativo,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final centro = Offset(size.width / 2, size.height / 2);
-    final raio = size.width / 2;
-
-    final paintAnel = Paint()
-      ..color = cor.withOpacity(0.35)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-
-    canvas.drawCircle(centro, raio - 2, paintAnel);
-
-    final paintArco = Paint()
-      ..color = cor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..strokeCap = StrokeCap.round;
-
-    final angulo = progresso * 2 * math.pi;
-    canvas.drawArc(
-      Rect.fromCircle(center: centro, radius: raio - 5),
-      angulo,
-      math.pi * 1.1,
-      false,
-      paintArco,
-    );
-
-    final paintNucleo = Paint()
-      ..color = cor.withOpacity(ativo ? 0.9 : 0.45)
-      ..style = PaintingStyle.fill;
-
-    canvas.drawCircle(centro, ativo ? 7 : 5, paintNucleo);
-  }
-
-  @override
-  bool shouldRepaint(covariant _ReatorMiniPainter oldDelegate) => true;
 }

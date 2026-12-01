@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -10,13 +9,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-    ),
-  );
   runApp(const BelinhaApp());
 }
 
@@ -37,485 +29,251 @@ class BelinhaApp extends StatelessWidget {
           surface: Color(0xFF0D1626),
         ),
       ),
-      home: const BelinhaHomeScreen(),
+      home: const TelaPrincipalBelinha(),
     );
   }
 }
 
-class ChatMessage {
-  final String role;
-  final String text;
-  final String timestamp;
-  final String? imageBase64;
-  final String? generatedImageBase64;
-  final String mode;
+class MensagemChat {
+  final String autor;
+  final String texto;
+  final String? imagemBase64;
+  final String? filtroVisual;
+  final DateTime horario;
 
-  ChatMessage({
-    required this.role,
-    required this.text,
-    required this.timestamp,
-    this.imageBase64,
-    this.generatedImageBase64,
-    this.mode = 'NORMAL',
-  });
+  MensagemChat({
+    required this.autor,
+    required this.texto,
+    this.imagemBase64,
+    this.filtroVisual,
+    DateTime? horario,
+  }) : horario = horario ?? DateTime.now();
 
   Map<String, dynamic> toJson() => {
-        'role': role,
-        'text': text,
-        'timestamp': timestamp,
-        'imageBase64': imageBase64,
-        'generatedImageBase64': generatedImageBase64,
-        'mode': mode,
+        'autor': autor,
+        'texto': texto,
+        'imagemBase64': imagemBase64,
+        'filtroVisual': filtroVisual,
+        'horario': horario.toIso8601String(),
       };
 
-  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
-        role: json['role'] ?? 'assistant',
-        text: json['text'] ?? '',
-        timestamp: json['timestamp'] ?? '',
-        imageBase64: json['imageBase64'],
-        generatedImageBase64: json['generatedImageBase64'],
-        mode: json['mode'] ?? 'NORMAL',
+  factory MensagemChat.fromJson(Map<String, dynamic> json) => MensagemChat(
+        autor: json['autor'] ?? 'Belinha',
+        texto: json['texto'] ?? '',
+        imagemBase64: json['imagemBase64'],
+        filtroVisual: json['filtroVisual'],
+        horario: DateTime.tryParse(json['horario'] ?? '') ?? DateTime.now(),
       );
 }
 
-class ChatSession {
+class SessaoConversa {
   final String id;
-  String title;
-  final String createdAt;
-  final List<ChatMessage> messages;
+  String titulo;
+  final List<MensagemChat> mensagens;
 
-  ChatSession({
+  SessaoConversa({
     required this.id,
-    required this.title,
-    required this.createdAt,
-    required this.messages,
+    required this.titulo,
+    required this.mensagens,
   });
 
   Map<String, dynamic> toJson() => {
         'id': id,
-        'title': title,
-        'createdAt': createdAt,
-        'messages': messages.map((m) => m.toJson()).toList(),
+        'titulo': titulo,
+        'mensagens': mensagens.map((m) => m.toJson()).toList(),
       };
 
-  factory ChatSession.fromJson(Map<String, dynamic> json) => ChatSession(
-        id: json['id'] ?? '',
-        title: json['title'] ?? 'Nova Conversa',
-        createdAt: json['createdAt'] ?? '',
-        messages: (json['messages'] as List<dynamic>? ?? [])
-            .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e)))
+  factory SessaoConversa.fromJson(Map<String, dynamic> json) => SessaoConversa(
+        id: json['id'] ?? DateTime.now().millisecondsSinceEpoch.toString(),
+        titulo: json['titulo'] ?? 'Nova Conversa',
+        mensagens: (json['mensagens'] as List<dynamic>? ?? [])
+            .map((e) => MensagemChat.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
       );
 }
 
-class BelinhaHomeScreen extends StatefulWidget {
-  const BelinhaHomeScreen({super.key});
+class TelaPrincipalBelinha extends StatefulWidget {
+  const TelaPrincipalBelinha({super.key});
 
   @override
-  State<BelinhaHomeScreen> createState() => _BelinhaHomeScreenState();
+  State<TelaPrincipalBelinha> createState() => _TelaPrincipalBelinhaState();
 }
 
-class _BelinhaHomeScreenState extends State<BelinhaHomeScreen>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  final String _baseUrl = 'https://belinha-cerebro.onrender.com';
-
-  final FlutterTts _flutterTts = FlutterTts();
+class _TelaPrincipalBelinhaState extends State<TelaPrincipalBelinha> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final TextEditingController _textoController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final FlutterTts _tts = FlutterTts();
   final stt.SpeechToText _speech = stt.SpeechToText();
   final ImagePicker _picker = ImagePicker();
-  final TextEditingController _textController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
 
-  late AnimationController _pulseController;
+  String _urlServidor = 'https://belinha-cerebro.onrender.com';
+  String _cidade = 'Taubaté';
+  bool _vozAtiva = true;
+  bool _escutaContinua = true;
+  double _velocidadeVoz = 0.52;
 
-  List<ChatSession> _sessions = [];
-  late ChatSession _currentSession;
+  bool _carregando = false;
+  bool _ouvindo = false;
+  String _modoCamera = 'NORMAL';
+  String? _imagemSelecionadaBase64;
 
-  bool _isLoading = false;
-  bool _isListening = false;
-  bool _isSpeaking = false;
-  bool _speechAvailable = false;
-
-  // Configuracoes
-  bool _ttsEnabled = true;
-  bool _wakeWordEnabled = true;
-  bool _keepAliveEnabled = true;
-  double _speechRate = 0.52;
-  String _cityName = 'Taubate';
-
-  // Modos visuais
-  String _cameraMode = 'NORMAL';
-  String? _pendingImageBase64;
-  String _statusLabel = 'SISTEMA ONLINE';
-
-  Timer? _wakeWatchdogTimer;
-  Timer? _keepAliveTimer;
+  List<SessaoConversa> _historicoSessoes = [];
+  late SessaoConversa _sessaoAtual;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
-
-    _currentSession = _createEmptySession();
-    _bootstrapApp();
-  }
-
-  ChatSession _createEmptySession() {
-    final now = DateTime.now();
-    final id = now.millisecondsSinceEpoch.toString();
-    final formatted =
-        '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    return ChatSession(
-      id: id,
-      title: 'Conversa $formatted',
-      createdAt: formatted,
-      messages: [],
+    _sessaoAtual = SessaoConversa(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      titulo: 'Conversa ${_formatarHora(DateTime.now())}',
+      mensagens: [],
     );
+    _inicializarTudo();
   }
 
-  Future<void> _bootstrapApp() async {
-    await _loadPreferencesAndSessions();
-    await _initTts();
-    await _initSpeech();
-    _startKeepAliveTimer();
-    _startWakeWordWatchdog();
-    await _fetchStartupBriefingIfChanged();
+  String _formatarHora(DateTime dt) {
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$h:$m';
   }
 
-  Future<void> _loadPreferencesAndSessions() async {
+  Future<void> _inicializarTudo() async {
+    await _carregarConfiguracoes();
+    await _configurarVoz();
+    await _iniciarNovaConversaLimpa(executarBriefing: true);
+    if (_escutaContinua) {
+      _iniciarEscutaVoz();
+    }
+  }
+
+  Future<void> _carregarConfiguracoes() async {
     final prefs = await SharedPreferences.getInstance();
     setState(() {
-      _ttsEnabled = prefs.getBool('tts_enabled') ?? true;
-      _wakeWordEnabled = prefs.getBool('wake_word_enabled') ?? true;
-      _keepAliveEnabled = prefs.getBool('keep_alive_enabled') ?? true;
-      _speechRate = prefs.getDouble('speech_rate') ?? 0.52;
-      _cityName = prefs.getString('city_name') ?? 'Taubate';
+      _urlServidor = prefs.getString('url_servidor') ?? 'https://belinha-cerebro.onrender.com';
+      _cidade = prefs.getString('cidade_belinha') ?? 'Taubaté';
+      _vozAtiva = prefs.getBool('voz_ativa') ?? true;
+      _escutaContinua = prefs.getBool('escuta_continua') ?? true;
+      _velocidadeVoz = prefs.getDouble('velocidade_voz') ?? 0.52;
 
-      final rawSessions = prefs.getStringList('chat_sessions') ?? [];
-      _sessions = rawSessions
-          .map((item) => ChatSession.fromJson(jsonDecode(item)))
+      final rawSessoes = prefs.getStringList('historico_sessoes') ?? [];
+      _historicoSessoes = rawSessoes
+          .map((s) => SessaoConversa.fromJson(jsonDecode(s)))
           .toList();
-
-      // Abre sempre em uma nova conversa limpa
-      _currentSession = _createEmptySession();
-      _sessions.insert(0, _currentSession);
     });
-    await _saveSessions();
   }
 
-  Future<void> _savePreferences() async {
+  Future<void> _salvarConfiguracoes() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('tts_enabled', _ttsEnabled);
-    await prefs.setBool('wake_word_enabled', _wakeWordEnabled);
-    await prefs.setBool('keep_alive_enabled', _keepAliveEnabled);
-    await prefs.setDouble('speech_rate', _speechRate);
-    await prefs.setString('city_name', _cityName);
+    await prefs.setString('url_servidor', _urlServidor.trim().replaceAll(RegExp(r'/+$'), ''));
+    await prefs.setString('cidade_belinha', _cidade.trim());
+    await prefs.setBool('voz_ativa', _vozAtiva);
+    await prefs.setBool('escuta_continua', _escutaContinua);
+    await prefs.setDouble('velocidade_voz', _velocidadeVoz);
   }
 
-  Future<void> _saveSessions() async {
+  Future<void> _salvarHistoricoSessoes() async {
     final prefs = await SharedPreferences.getInstance();
-    final trimmed = _sessions.take(30).toList();
-    final encoded = trimmed.map((s) => jsonEncode(s.toJson())).toList();
-    await prefs.setStringList('chat_sessions', encoded);
-  }
-
-  Future<void> _initTts() async {
-    await _flutterTts.setLanguage('pt-BR');
-    await _flutterTts.setSpeechRate(_speechRate);
-    await _flutterTts.setPitch(1.05);
-
-    _flutterTts.setStartHandler(() {
-      if (mounted) {
-        setState(() {
-          _isSpeaking = true;
-          _statusLabel = 'TRANSMITINDO VOZ';
-        });
+    final idx = _historicoSessoes.indexWhere((s) => s.id == _sessaoAtual.id);
+    if (_sessaoAtual.mensagens.isNotEmpty) {
+      if (idx >= 0) {
+        _historicoSessoes[idx] = _sessaoAtual;
+      } else {
+        _historicoSessoes.insert(0, _sessaoAtual);
       }
-    });
-
-    _flutterTts.setCompletionHandler(() {
-      if (mounted) {
-        setState(() {
-          _isSpeaking = false;
-          _statusLabel = _wakeWordEnabled ? 'ESCUTANDO "EI, BELINHA"' : 'SISTEMA ONLINE';
-        });
-        if (_wakeWordEnabled && !_isListening && !_isLoading) {
-          _startPassiveListening();
-        }
-      }
-    });
-
-    _flutterTts.setErrorHandler((msg) {
-      if (mounted) {
-        setState(() {
-          _isSpeaking = false;
-          _statusLabel = 'SISTEMA ONLINE';
-        });
-      }
-    });
-  }
-
-  Future<void> _initSpeech() async {
-    try {
-      _speechAvailable = await _speech.initialize(
-        onStatus: (status) {
-          if (!mounted) return;
-          if (status == 'done' || status == 'notListening') {
-            setState(() => _isListening = false);
-            if (_wakeWordEnabled && !_isSpeaking && !_isLoading) {
-              Future.delayed(const Duration(milliseconds: 500), () {
-                if (mounted && _wakeWordEnabled && !_isSpeaking && !_isLoading) {
-                  _startPassiveListening();
-                }
-              });
-            }
-          }
-        },
-        onError: (err) {
-          if (!mounted) return;
-          setState(() => _isListening = false);
-        },
-      );
-      if (_speechAvailable && _wakeWordEnabled) {
-        _startPassiveListening();
-      }
-    } catch (_) {
-      _speechAvailable = false;
     }
-  }
-
-  void _startKeepAliveTimer() {
-    _keepAliveTimer?.cancel();
-    _keepAliveTimer = Timer.periodic(const Duration(minutes: 4), (_) async {
-      if (!_keepAliveEnabled) return;
-      try {
-        await http.get(Uri.parse('$_baseUrl/')).timeout(const Duration(seconds: 15));
-      } catch (_) {}
-    });
-  }
-
-  void _startWakeWordWatchdog() {
-    _wakeWatchdogTimer?.cancel();
-    _wakeWatchdogTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (!mounted) return;
-      if (_wakeWordEnabled &&
-          _speechAvailable &&
-          !_isListening &&
-          !_isSpeaking &&
-          !_isLoading) {
-        _startPassiveListening();
-      }
-    });
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        _wakeWordEnabled &&
-        _speechAvailable &&
-        !_isListening &&
-        !_isSpeaking) {
-      _startPassiveListening();
+    if (_historicoSessoes.length > 30) {
+      _historicoSessoes = _historicoSessoes.sublist(0, 30);
     }
-  }
-
-  Future<void> _startPassiveListening() async {
-    if (!_speechAvailable || _isListening || _isSpeaking || _isLoading) return;
-    try {
-      setState(() {
-        _isListening = true;
-        _statusLabel = 'ESCUTANDO "EI, BELINHA"';
-      });
-      await _speech.listen(
-        localeId: 'pt_BR',
-        listenMode: stt.ListenMode.dictation,
-        partialResults: true,
-        cancelOnError: false,
-        onResult: (result) {
-          final heard = result.recognizedWords.trim();
-          if (heard.isEmpty) return;
-
-          final lower = heard.toLowerCase();
-          final hasWakeWord = lower.contains('belinha') ||
-              lower.contains('ei belinha') ||
-              lower.contains('ei, belinha') ||
-              lower.contains('oi belinha');
-
-          if (result.finalResult) {
-            setState(() => _isListening = false);
-            if (!_wakeWordEnabled) {
-              _sendMessage(heard);
-            } else if (hasWakeWord) {
-              String cleaned = heard
-                  .replaceAll(
-                      RegExp(r'^(ei|oi|olá|ola)[,\s]*belinha[,\s]*',
-                          caseSensitive: false),
-                      '')
-                  .trim();
-              if (cleaned.isEmpty) {
-                _speakText('Pois não, Senhor. Estou ouvindo.');
-              } else {
-                _sendMessage(cleaned);
-              }
-            }
-          }
-        },
-      );
-    } catch (_) {
-      if (mounted) setState(() => _isListening = false);
-    }
-  }
-
-  Future<void> _manualMicTap() async {
-    if (_isSpeaking) {
-      await _flutterTts.stop();
-      setState(() => _isSpeaking = false);
-    }
-    if (_isListening) {
-      await _speech.stop();
-      setState(() {
-        _isListening = false;
-        _statusLabel = 'SISTEMA ONLINE';
-      });
-      return;
-    }
-    if (!_speechAvailable) {
-      await _initSpeech();
-    }
-    if (!_speechAvailable) return;
-
-    setState(() {
-      _isListening = true;
-      _statusLabel = 'OUVINDO COMANDO DIRETO...';
-    });
-
-    await _speech.listen(
-      localeId: 'pt_BR',
-      listenMode: stt.ListenMode.confirmation,
-      partialResults: false,
-      onResult: (result) {
-        final heard = result.recognizedWords.trim();
-        setState(() {
-          _isListening = false;
-          _statusLabel = 'SISTEMA ONLINE';
-        });
-        if (heard.isNotEmpty) {
-          _sendMessage(heard);
-        }
-      },
+    await prefs.setStringList(
+      'historico_sessoes',
+      _historicoSessoes.map((s) => jsonEncode(s.toJson())).toList(),
     );
   }
 
-  Future<void> _speakText(String rawText) async {
-    if (!_ttsEnabled || rawText.trim().isEmpty) return;
-    final clean = rawText
-        .replaceAll(RegExp(r'[*#`_~]'), '')
-        .replaceAll(RegExp(r'https?://\S+'), '')
-        .trim();
-    if (clean.isEmpty) return;
-
-    if (_isListening) {
-      await _speech.stop();
-      setState(() => _isListening = false);
-    }
-    await _flutterTts.setSpeechRate(_speechRate);
-    await _flutterTts.speak(clean);
+  Future<void> _configurarVoz() async {
+    await _tts.setLanguage('pt-BR');
+    await _tts.setSpeechRate(_velocidadeVoz);
+    await _tts.setPitch(1.05);
   }
 
-  String _computeBriefingSignature(String text) {
-    final normalized = text
-        .toLowerCase()
-        .replaceAll(RegExp(r'\d+°c'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    return normalized.hashCode.toString();
+  Future<void> _falar(String texto) async {
+    if (!_vozAtiva || texto.trim().isEmpty) return;
+    await _tts.stop();
+    await _tts.setSpeechRate(_velocidadeVoz);
+    await _tts.speak(texto);
   }
 
-  Future<void> _fetchStartupBriefingIfChanged({bool forceSpeak = false}) async {
+  Future<void> _iniciarNovaConversaLimpa({bool executarBriefing = false}) async {
     setState(() {
-      _isLoading = true;
-      _statusLabel = 'SINCRONIZANDO CLIMA E NOTÍCIAS...';
+      _sessaoAtual = SessaoConversa(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        titulo: 'Sessão ${_formatarHora(DateTime.now())}',
+        mensagens: [],
+      );
+      _imagemSelecionadaBase64 = null;
+      _modoCamera = 'NORMAL';
     });
+    if (executarBriefing) {
+      await _solicitarBriefingAbertura(forcar: false);
+    }
+  }
 
+  Future<void> _solicitarBriefingAbertura({bool forcar = false}) async {
+    setState(() => _carregando = true);
     try {
-      final response = await http
+      final baseUrl = _urlServidor.trim().replaceAll(RegExp(r'/+$'), '');
+      final resp = await http
           .post(
-            Uri.parse('$_baseUrl/chat'),
+            Uri.parse('$baseUrl/chat'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'mensagem': '__APP_ABERTO__',
-              'cidade': _cityName,
-              'modo': 'NORMAL',
+              'cidade': _cidade,
             }),
           )
           .timeout(const Duration(seconds: 65));
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes));
-        final reply = (data['resposta'] ?? '').toString().trim();
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(resp.bodyBytes));
+        final texto = (data['resposta'] ?? '').toString();
+        final hashNovo = (data['briefing_hash'] ?? '').toString();
 
-        if (reply.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          final lastHash = prefs.getString('ultimo_briefing_hash') ?? '';
-          final newHash = _computeBriefingSignature(reply);
+        final prefs = await SharedPreferences.getInstance();
+        final hashAnterior = prefs.getString('ultimo_briefing_hash') ?? '';
 
-          final bool changed = forceSpeak || (lastHash != newHash);
-
-          if (changed) {
-            await prefs.setString('ultimo_briefing_hash', newHash);
-            _appendMessage(ChatMessage(
-              role: 'assistant',
-              text: reply,
-              timestamp: _nowTime(),
-            ));
-            await _speakText(reply);
-          } else {
-            _appendMessage(ChatMessage(
-              role: 'assistant',
-              text: 'Pronta para os seus comandos, Senhor. (Nenhuma novidade nas manchetes desde o último acesso.)',
-              timestamp: _nowTime(),
-            ));
-          }
+        if (forcar || (hashNovo.isNotEmpty && hashNovo != hashAnterior)) {
+          await prefs.setString('ultimo_briefing_hash', hashNovo);
+          _adicionarMensagem('Belinha', texto);
+          await _falar(texto);
+        } else {
+          _adicionarMensagem('Belinha', 'Sistemas online, Senhor. Nenhuma manchete nova desde o último boletim. Aguardando comandos.');
         }
+      } else {
+        _adicionarMensagem('Belinha', 'Sistemas locais prontos, Senhor. Aguardando comandos.');
       }
     } catch (_) {
-      if (mounted) {
-        _appendMessage(ChatMessage(
-          role: 'assistant',
-          text: 'Sistemas prontos, Senhor. Aguardando suas instruções.',
-          timestamp: _nowTime(),
-        ));
-      }
+      _adicionarMensagem('Belinha', 'Sistemas locais ativos, Senhor. Pode enviar seu comando.');
     } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _statusLabel = _wakeWordEnabled ? 'ESCUTANDO "EI, BELINHA"' : 'SISTEMA ONLINE';
-        });
-      }
+      if (mounted) setState(() => _carregando = false);
     }
   }
 
-  String _nowTime() {
-    final now = DateTime.now();
-    return '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-  }
-
-  void _appendMessage(ChatMessage msg) {
+  void _adicionarMensagem(String autor, String texto, {String? imgB64, String? filtro}) {
     setState(() {
-      _currentSession.messages.add(msg);
-      if (_currentSession.messages.length == 1 && msg.role == 'user') {
-        final preview = msg.text.trim();
-        if (preview.isNotEmpty) {
-          _currentSession.title =
-              preview.length > 28 ? '${preview.substring(0, 28)}...' : preview;
-        }
+      _sessaoAtual.mensagens.add(
+        MensagemChat(
+          autor: autor,
+          texto: texto,
+          imagemBase64: imgB64,
+          filtroVisual: filtro,
+        ),
+      );
+      if (autor == 'Senhor' && _sessaoAtual.mensagens.length <= 2) {
+        _sessaoAtual.titulo = texto.length > 26 ? '${texto.substring(0, 26)}...' : texto;
       }
     });
-    _saveSessions();
+    _salvarHistoricoSessoes();
     Future.delayed(const Duration(milliseconds: 120), () {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
@@ -527,772 +285,495 @@ class _BelinhaHomeScreenState extends State<BelinhaHomeScreen>
     });
   }
 
-  Future<void> _pickImage(ImageSource source) async {
+  Future<void> _enviarMensagem([String? textoForcado]) async {
+    final texto = (textoForcado ?? _textoController.text).trim();
+    final imgParaEnviar = _imagemSelecionadaBase64;
+    final modoAtual = _modoCamera;
+
+    if (texto.isEmpty && imgParaEnviar == null) return;
+
+    _textoController.clear();
+    setState(() {
+      _imagemSelecionadaBase64 = null;
+      _carregando = true;
+    });
+
+    final labelUsuario = texto.isNotEmpty
+        ? (imgParaEnviar != null ? '[$modoAtual] $texto' : texto)
+        : '[$modoAtual] Imagem enviada para análise';
+
+    _adicionarMensagem(
+      'Senhor',
+      labelUsuario,
+      imgB64: imgParaEnviar,
+      filtro: imgParaEnviar != null ? modoAtual : null,
+    );
+
     try {
-      final XFile? picked = await _picker.pickImage(
-        source: source,
-        maxWidth: 1280,
-        maxHeight: 1280,
+      final baseUrl = _urlServidor.trim().replaceAll(RegExp(r'/+$'), '');
+      final resp = await http
+          .post(
+            Uri.parse('$baseUrl/chat'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'mensagem': texto,
+              'imagem_base64': imgParaEnviar,
+              'modo_camera': modoAtual,
+              'cidade': _cidade,
+            }),
+          )
+          .timeout(const Duration(seconds: 70));
+
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(resp.bodyBytes));
+        final respostaTexto = (data['resposta'] ?? 'Comando processado, Senhor.').toString();
+        final imgGerada = data['imagem_gerada_base64']?.toString();
+        final filtroFallback = data['filtro_fallback']?.toString();
+
+        final imgFinal = (imgGerada != null && imgGerada.isNotEmpty)
+            ? imgGerada
+            : (filtroFallback != null ? imgParaEnviar : null);
+
+        _adicionarMensagem(
+          'Belinha',
+          respostaTexto,
+          imgB64: imgFinal,
+          filtro: (imgGerada == null || imgGerada.isEmpty) ? filtroFallback : null,
+        );
+        await _falar(respostaTexto);
+      } else {
+        const aviso = 'Senhor, o servidor respondeu com instabilidade temporária. Tente novamente em instantes.';
+        _adicionarMensagem('Belinha', aviso);
+        await _falar(aviso);
+      }
+    } catch (_) {
+      const aviso = 'Senhor, houve oscilação na conexão com o servidor. Verifique sua rede e tente novamente.';
+      _adicionarMensagem('Belinha', aviso);
+      await _falar(aviso);
+    } finally {
+      if (mounted) setState(() => _carregando = false);
+    }
+  }
+
+  Future<void> _capturarImagem(ImageSource origem) async {
+    try {
+      final XFile? foto = await _picker.pickImage(
+        source: origem,
+        maxWidth: 1024,
+        maxHeight: 1024,
         imageQuality: 85,
       );
-      if (picked == null) return;
-      final bytes = await File(picked.path).readAsBytes();
-      setState(() {
-        _pendingImageBase64 = base64Encode(bytes);
-      });
+      if (foto != null) {
+        final bytes = await File(foto.path).readAsBytes();
+        setState(() {
+          _imagemSelecionadaBase64 = base64Encode(bytes);
+        });
+      }
     } catch (_) {}
   }
 
-  Future<void> _sendMessage([String? overrideText]) async {
-    final text = (overrideText ?? _textController.text).trim();
-    final imageToSend = _pendingImageBase64;
-    final activeMode = _cameraMode;
-
-    if (text.isEmpty && imageToSend == null) return;
-
-    if (overrideText == null) {
-      _textController.clear();
-    }
-
-    setState(() {
-      _pendingImageBase64 = null;
-      _isLoading = true;
-      _statusLabel = 'PROCESSANDO...';
-    });
-
-    final displayPrompt = text.isNotEmpty
-        ? text
-        : (activeMode == 'MEDIR'
-            ? 'Calcule as medidas, área e volume deste objeto/ambiente.'
-            : activeMode == 'TERMICO'
-                ? 'Aplicar visão térmica.'
-                : activeMode == 'RAIOX'
-                    ? 'Aplicar visão raio-x.'
-                    : activeMode == 'ESPECULAR'
-                        ? 'Fazer especulação visual nesta imagem.'
-                        : 'Analise esta imagem.');
-
-    _appendMessage(ChatMessage(
-      role: 'user',
-      text: displayPrompt,
-      timestamp: _nowTime(),
-      imageBase64: imageToSend,
-      mode: activeMode,
-    ));
-
+  Future<void> _iniciarEscutaVoz() async {
     try {
-      final response = await http
-          .post(
-            Uri.parse('$_baseUrl/chat'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'mensagem': displayPrompt,
-              'imagem_base64': imageToSend,
-              'modo': activeMode,
-              'cidade': _cityName,
-            }),
-          )
-          .timeout(const Duration(seconds: 75));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes));
-        final reply = (data['resposta'] ?? 'Sem resposta do servidor.').toString();
-        final genImg = data['imagem_gerada']?.toString();
-
-        _appendMessage(ChatMessage(
-          role: 'assistant',
-          text: reply,
-          timestamp: _nowTime(),
-          generatedImageBase64: (genImg != null && genImg.isNotEmpty) ? genImg : null,
-          mode: activeMode,
-        ));
-        await _speakText(reply);
-      } else {
-        _appendMessage(ChatMessage(
-          role: 'assistant',
-          text: 'Erro de comunicação com o servidor (${response.statusCode}).',
-          timestamp: _nowTime(),
-        ));
+      final disponivel = await _speech.initialize(
+        onStatus: (status) {
+          if (status == 'done' || status == 'notListening') {
+            if (mounted) setState(() => _ouvindo = false);
+            if (_escutaContinua && mounted) {
+              Future.delayed(const Duration(milliseconds: 600), _iniciarEscutaVoz);
+            }
+          }
+        },
+        onError: (_) {
+          if (mounted) setState(() => _ouvindo = false);
+        },
+      );
+      if (disponivel && mounted) {
+        setState(() => _ouvindo = true);
+        await _speech.listen(
+          localeId: 'pt_BR',
+          onResult: (res) {
+            if (res.finalResult) {
+              final falado = res.recognizedWords.trim();
+              final low = falado.toLowerCase();
+              if (low.contains('belinha')) {
+                final limpo = falado.replaceAll(RegExp(r'(ei[,\s]*)?belinha[,\s]*', caseSensitive: false), '').trim();
+                if (limpo.isNotEmpty) {
+                  _enviarMensagem(limpo);
+                } else {
+                  _falar('Pois não, Senhor. Estou ouvindo.');
+                }
+              }
+            }
+          },
+        );
       }
-    } catch (e) {
-      _appendMessage(ChatMessage(
-        role: 'assistant',
-        text: 'Tempo limite atingido ao contatar o servidor. Tente novamente.',
-        timestamp: _nowTime(),
-      ));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _statusLabel = _wakeWordEnabled ? 'ESCUTANDO "EI, BELINHA"' : 'SISTEMA ONLINE';
-        });
-      }
+    } catch (_) {}
+  }
+
+  Widget _aplicarFiltroVisualWidget(Widget imagem, String? modo) {
+    if (modo == 'RAIOX') {
+      return ColorFiltered(
+        colorFilter: const ColorFilter.matrix(<double>[
+          0.1, 0.2, 0.4, 0, 0,
+          0.2, 0.6, 0.9, 0, 20,
+          0.5, 0.9, 1.4, 0, 65,
+          0,   0,   0,   1, 0,
+        ]),
+        child: imagem,
+      );
     }
+    if (modo == 'TERMICO') {
+      return ColorFiltered(
+        colorFilter: const ColorFilter.matrix(<double>[
+          1.45, 0.35, 0.0,  0, 28,
+          0.35, 0.85, 0.0,  0, 10,
+          0.0,  0.10, 0.35, 0, 0,
+          0,    0,    0,    1, 0,
+        ]),
+        child: imagem,
+      );
+    }
+    return imagem;
   }
 
-  void _startNewConversation() {
-    setState(() {
-      _currentSession = _createEmptySession();
-      _sessions.insert(0, _currentSession);
-      _pendingImageBase64 = null;
-    });
-    _saveSessions();
-    Navigator.of(context).pop();
-  }
+  void _abrirConfiguracoes() {
+    final urlCtrl = TextEditingController(text: _urlServidor);
+    final cidCtrl = TextEditingController(text: _cidade);
 
-  void _selectSession(ChatSession session) {
-    setState(() {
-      _currentSession = session;
-      _pendingImageBase64 = null;
-    });
-    Navigator.of(context).pop();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _pulseController.dispose();
-    _wakeWatchdogTimer?.cancel();
-    _keepAliveTimer?.cancel();
-    _flutterTts.stop();
-    _speech.stop();
-    _textController.dispose();
-    _scrollController.dispose();
-    super.dispose();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0D1626),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: EdgeInsets.only(
+            left: 20,
+            right: 20,
+            top: 20,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'CONFIGURAÇÕES B.E.L.I.N.H.A',
+                  style: TextStyle(color: Color(0xFF00E5FF), fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 1.2),
+                ),
+                const SizedBox(height: 16),
+                SwitchListTile(
+                  title: const Text('Resposta por Voz (Áudio)'),
+                  value: _vozAtiva,
+                  activeColor: const Color(0xFF00E5FF),
+                  onChanged: (v) {
+                    setState(() => _vozAtiva = v);
+                    setModalState(() => _vozAtiva = v);
+                    _salvarConfiguracoes();
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('Ativação por Voz ("Ei, Belinha")'),
+                  value: _escutaContinua,
+                  activeColor: const Color(0xFF00E5FF),
+                  onChanged: (v) {
+                    setState(() => _escutaContinua = v);
+                    setModalState(() => _escutaContinua = v);
+                    _salvarConfiguracoes();
+                    if (v) {
+                      _iniciarEscutaVoz();
+                    } else {
+                      _speech.stop();
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+                Text('Velocidade da Voz: ${_velocidadeVoz.toStringAsFixed(2)}'),
+                Slider(
+                  value: _velocidadeVoz,
+                  min: 0.3,
+                  max: 0.9,
+                  activeColor: const Color(0xFF00E5FF),
+                  onChanged: (v) {
+                    setState(() => _velocidadeVoz = v);
+                    setModalState(() => _velocidadeVoz = v);
+                    _salvarConfiguracoes();
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: cidCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Cidade (Clima e Notícias)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: urlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'URL do Servidor Render',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF00E5FF),
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _cidade = cidCtrl.text.trim().isEmpty ? 'Taubaté' : cidCtrl.text.trim();
+                        _urlServidor = urlCtrl.text.trim().isEmpty ? 'https://belinha-cerebro.onrender.com' : urlCtrl.text.trim();
+                      });
+                      _salvarConfiguracoes();
+                      Navigator.pop(ctx);
+                    },
+                    child: const Text('SALVAR CONFIGURAÇÕES', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      key: _scaffoldKey,
+      drawer: Drawer(
+        backgroundColor: const Color(0xFF0A1220),
+        child: SafeArea(
+          child: Column(
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'CONVERSAS ANTERIORES',
+                  style: TextStyle(color: Color(0xFF00E5FF), fontWeight: FontWeight.bold, letterSpacing: 1.1),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.add, color: Color(0xFF00E5FF)),
+                    label: const Text('Nova Conversa', style: TextStyle(color: Color(0xFF00E5FF))),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _iniciarNovaConversaLimpa(executarBriefing: false);
+                    },
+                  ),
+                ),
+              ),
+              const Divider(),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: _historicoSessoes.length,
+                  itemBuilder: (ctx, i) {
+                    final s = _historicoSessoes[i];
+                    return ListTile(
+                      leading: const Icon(Icons.chat_bubble_outline, color: Color(0xFF00E5FF), size: 18),
+                      title: Text(s.titulo, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      onTap: () {
+                        setState(() => _sessaoAtual = s);
+                        Navigator.pop(context);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
       appBar: AppBar(
         backgroundColor: const Color(0xFF0A1220),
         elevation: 0,
-        leading: Builder(
-          builder: (ctx) => IconButton(
-            icon: const Icon(Icons.menu, color: Color(0xFF00E5FF)),
-            tooltip: 'Conversas Anteriores',
-            onPressed: () => Scaffold.of(ctx).openDrawer(),
-          ),
+        leading: IconButton(
+          icon: const Icon(Icons.menu, color: Color(0xFF00E5FF)),
+          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         title: Row(
           children: [
-            AnimatedBuilder(
-              animation: _pulseController,
-              builder: (_, __) => Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _isSpeaking
-                      ? const Color(0xFFFF9100)
-                      : _isListening
-                          ? const Color(0xFF00E676)
-                          : const Color(0xFF00E5FF),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF00E5FF)
-                          .withOpacity(0.4 + 0.4 * _pulseController.value),
-                      blurRadius: 10,
-                      spreadRadius: 2,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'B.E.L.I.N.H.A',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 2.0,
-                      color: Color(0xFF00E5FF),
-                    ),
-                  ),
-                  Text(
-                    _statusLabel,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      color: Colors.white60,
-                      letterSpacing: 1.0,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
+            const Text('B.E.L.I.N.H.A', style: TextStyle(color: Color(0xFF00E5FF), fontWeight: FontWeight.bold, letterSpacing: 1.5)),
+            const SizedBox(width: 8),
+            Icon(
+              _ouvindo ? Icons.mic : Icons.mic_none,
+              size: 16,
+              color: _ouvindo ? Colors.greenAccent : Colors.white38,
             ),
           ],
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh, color: Color(0xFF00E5FF)),
             tooltip: 'Atualizar Clima e Notícias',
-            onPressed: _isLoading
-                ? null
-                : () => _fetchStartupBriefingIfChanged(forceSpeak: true),
+            icon: const Icon(Icons.refresh, color: Color(0xFF00E5FF)),
+            onPressed: () => _solicitarBriefingAbertura(forcar: true),
           ),
-          Builder(
-            builder: (ctx) => IconButton(
-              icon: const Icon(Icons.settings, color: Color(0xFF00E5FF)),
-              tooltip: 'Configurações',
-              onPressed: () => Scaffold.of(ctx).openEndDrawer(),
-            ),
+          IconButton(
+            tooltip: 'Configurações',
+            icon: const Icon(Icons.settings, color: Color(0xFF00E5FF)),
+            onPressed: _abrirConfiguracoes,
           ),
         ],
       ),
-      drawer: _buildLeftHistoryDrawer(),
-      endDrawer: _buildRightSettingsDrawer(),
       body: Column(
         children: [
           Expanded(
-            child: _currentSession.messages.isEmpty
-                ? _buildEmptyReactorView()
-                : ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    itemCount: _currentSession.messages.length,
-                    itemBuilder: (context, index) {
-                      return _buildMessageBubble(_currentSession.messages[index]);
-                    },
-                  ),
-          ),
-          if (_isLoading)
-            const LinearProgressIndicator(
-              minHeight: 2,
-              backgroundColor: Color(0xFF0D1626),
-              valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF00E5FF)),
-            ),
-          if (_pendingImageBase64 != null) _buildPendingImagePreview(),
-          _buildCameraModesBar(),
-          _buildInputBar(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEmptyReactorView() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          AnimatedBuilder(
-            animation: _pulseController,
-            builder: (_, __) => Container(
-              width: 130,
-              height: 130,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: const Color(0xFF00E5FF),
-                  width: 2.5,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF00E5FF)
-                        .withOpacity(0.2 + 0.3 * _pulseController.value),
-                    blurRadius: 28,
-                    spreadRadius: 6,
-                  ),
-                ],
-                gradient: const RadialGradient(
-                  colors: [
-                    Color(0xFF004D61),
-                    Color(0xFF060B14),
-                  ],
-                ),
-              ),
-              child: const Center(
-                child: Icon(
-                  Icons.graphic_eq,
-                  size: 48,
-                  color: Color(0xFF00E5FF),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          const Text(
-            'B.E.L.I.N.H.A PRONTA',
-            style: TextStyle(
-              color: Color(0xFF00E5FF),
-              fontWeight: FontWeight.bold,
-              letterSpacing: 2.2,
-              fontSize: 14,
-            ),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Diga "Ei, Belinha", digite ou envie uma foto',
-            style: TextStyle(color: Colors.white54, fontSize: 12),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMessageBubble(ChatMessage msg) {
-    final isUser = msg.role == 'user';
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 6),
-        padding: const EdgeInsets.all(12),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.84,
-        ),
-        decoration: BoxDecoration(
-          color: isUser ? const Color(0xFF102A43) : const Color(0xFF0D1626),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isUser
-                ? const Color(0xFF00E5FF).withOpacity(0.45)
-                : Colors.white12,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  isUser ? 'SENHOR' : 'B.E.L.I.N.H.A',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.2,
-                    color: isUser
-                        ? const Color(0xFF00E5FF)
-                        : const Color(0xFF64FFDA),
-                  ),
-                ),
-                if (msg.mode != 'NORMAL') ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            child: ListView.builder(
+              controller: _scrollController,
+              padding: const EdgeInsets.all(14),
+              itemCount: _sessaoAtual.mensagens.length,
+              itemBuilder: (ctx, idx) {
+                final m = _sessaoAtual.mensagens[idx];
+                final isUser = m.autor == 'Senhor';
+                return Align(
+                  alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(vertical: 6),
+                    padding: const EdgeInsets.all(12),
+                    constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF00E5FF).withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(6),
+                      color: isUser ? const Color(0xFF0E2A47) : const Color(0xFF101C30),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isUser ? const Color(0xFF00E5FF).withOpacity(0.45) : Colors.white12,
+                      ),
                     ),
-                    child: Text(
-                      msg.mode,
-                      style: const TextStyle(
-                        fontSize: 9,
-                        color: Color(0xFF00E5FF),
-                        fontWeight: FontWeight.bold,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          m.autor,
+                          style: TextStyle(
+                            color: isUser ? const Color(0xFF00E5FF) : Colors.cyanAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        if (m.imagemBase64 != null && m.imagemBase64!.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: _aplicarFiltroVisualWidget(
+                              Image.memory(
+                                base64Decode(m.imagemBase64!),
+                                fit: BoxFit.cover,
+                              ),
+                              m.filtroVisual,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(m.texto, style: const TextStyle(fontSize: 14.5, height: 1.35)),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (_carregando)
+            const LinearProgressIndicator(
+              color: Color(0xFF00E5FF),
+              backgroundColor: Color(0xFF0A1220),
+            ),
+          if (_imagemSelecionadaBase64 != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              color: const Color(0xFF0D1626),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 64,
+                      height: 64,
+                      child: _aplicarFiltroVisualWidget(
+                        Image.memory(base64Decode(_imagemSelecionadaBase64!), fit: BoxFit.cover),
+                        _modoCamera,
                       ),
                     ),
                   ),
-                ],
-                const Spacer(),
-                Text(
-                  msg.timestamp,
-                  style: const TextStyle(fontSize: 10, color: Colors.white38),
-                ),
-              ],
-            ),
-            if (msg.imageBase64 != null) ...[
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.memory(
-                  base64Decode(msg.imageBase64!),
-                  fit: BoxFit.cover,
-                ),
-              ),
-            ],
-            if (msg.text.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              SelectableText(
-                msg.text,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  height: 1.38,
-                ),
-              ),
-            ],
-            if (msg.generatedImageBase64 != null) ...[
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.memory(
-                  base64Decode(msg.generatedImageBase64!),
-                  fit: BoxFit.cover,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPendingImagePreview() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      color: const Color(0xFF0A1220),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.memory(
-              base64Decode(_pendingImageBase64!),
-              width: 54,
-              height: 54,
-              fit: BoxFit.cover,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Imagem pronta para análise (Modo: $_cameraMode)',
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.close, color: Colors.redAccent),
-            onPressed: () => setState(() => _pendingImageBase64 = null),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCameraModesBar() {
-    final modes = [
-      {'id': 'NORMAL', 'label': 'NORMAL', 'icon': Icons.visibility},
-      {'id': 'TERMICO', 'label': 'TÉRMICO', 'icon': Icons.thermostat},
-      {'id': 'RAIOX', 'label': 'RAIO-X', 'icon': Icons.biotech},
-      {'id': 'MEDIR', 'label': 'MEDIR', 'icon': Icons.straighten},
-      {'id': 'ESPECULAR', 'label': 'ESPECULAR', 'icon': Icons.view_in_ar},
-    ];
-
-    return Container(
-      height: 44,
-      color: const Color(0xFF080F1C),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: modes.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
-        itemBuilder: (context, index) {
-          final m = modes[index];
-          final id = m['id'] as String;
-          final isSelected = _cameraMode == id;
-
-          return ChoiceChip(
-            selected: isSelected,
-            onSelected: (_) {
-              setState(() {
-                _cameraMode = isSelected && id != 'NORMAL' ? 'NORMAL' : id;
-              });
-            },
-            avatar: Icon(
-              m['icon'] as IconData,
-              size: 15,
-              color: isSelected ? Colors.black : const Color(0xFF00E5FF),
-            ),
-            label: Text(
-              m['label'] as String,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? Colors.black : Colors.white,
-              ),
-            ),
-            selectedColor: const Color(0xFF00E5FF),
-            backgroundColor: const Color(0xFF0D1626),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-              side: BorderSide(
-                color: isSelected
-                    ? const Color(0xFF00E5FF)
-                    : const Color(0xFF00E5FF).withOpacity(0.35),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildInputBar() {
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
-        color: const Color(0xFF0A1220),
-        child: Row(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.camera_alt, color: Color(0xFF00E5FF)),
-              tooltip: 'Câmera',
-              onPressed: () => _pickImage(ImageSource.camera),
-            ),
-            IconButton(
-              icon: const Icon(Icons.photo_library, color: Color(0xFF00E5FF)),
-              tooltip: 'Galeria',
-              onPressed: () => _pickImage(ImageSource.gallery),
-            ),
-            Expanded(
-              child: TextField(
-                controller: _textController,
-                style: const TextStyle(color: Colors.white, fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: 'Fale, digite ou envie uma imagem, Senhor.',
-                  hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
-                  filled: true,
-                  fillColor: const Color(0xFF0D1626),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    borderSide: BorderSide.none,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Modo selecionado: $_modoCamera',
+                      style: const TextStyle(color: Color(0xFF00E5FF), fontWeight: FontWeight.bold),
+                    ),
                   ),
-                ),
-                onSubmitted: (_) => _sendMessage(),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.redAccent),
+                    onPressed: () => setState(() => _imagemSelecionadaBase64 = null),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 6),
-            IconButton(
-              icon: const Icon(Icons.send, color: Color(0xFF00E5FF)),
-              onPressed: _isLoading ? null : () => _sendMessage(),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              children: ['NORMAL', 'TÉRMICO', 'RAIO-X', 'MEDIR', 'ESPECULAR'].map((modo) {
+                final chaveModo = modo == 'TÉRMICO' ? 'TERMICO' : (modo == 'RAIO-X' ? 'RAIOX' : modo);
+                final ativo = _modoCamera == chaveModo;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(modo, style: TextStyle(fontSize: 11, color: ativo ? Colors.black : Colors.white)),
+                    selected: ativo,
+                    selectedColor: const Color(0xFF00E5FF),
+                    backgroundColor: const Color(0xFF101C30),
+                    onSelected: (_) => setState(() => _modoCamera = chaveModo),
+                  ),
+                );
+              }).toList(),
             ),
-            GestureDetector(
-              onTap: _manualMicTap,
-              child: CircleAvatar(
-                radius: 21,
-                backgroundColor: _isListening
-                    ? const Color(0xFF00E676)
-                    : const Color(0xFF00E5FF),
-                child: Icon(
-                  _isListening ? Icons.mic : Icons.mic_none,
-                  color: Colors.black,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLeftHistoryDrawer() {
-    return Drawer(
-      backgroundColor: const Color(0xFF080F1C),
-      child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(14),
+          ),
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              color: const Color(0xFF0A1220),
               child: Row(
                 children: [
-                  const Icon(Icons.history, color: Color(0xFF00E5FF)),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Text(
-                      'CONVERSAS ANTERIORES',
-                      style: TextStyle(
-                        color: Color(0xFF00E5FF),
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
+                  IconButton(
+                    icon: const Icon(Icons.camera_alt, color: Color(0xFF00E5FF)),
+                    onPressed: () => _capturarImagem(ImageSource.camera),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.photo_library, color: Color(0xFF00E5FF)),
+                    onPressed: () => _capturarImagem(ImageSource.gallery),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _textoController,
+                      onSubmitted: (_) => _enviarMensagem(),
+                      decoration: const InputDecoration(
+                        hintText: 'Comando para B.E.L.I.N.H.A...',
+                        border: InputBorder.none,
                       ),
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.add_circle, color: Color(0xFF00E5FF)),
-                    tooltip: 'Nova Conversa',
-                    onPressed: _startNewConversation,
+                    icon: const Icon(Icons.send, color: Color(0xFF00E5FF)),
+                    onPressed: () => _enviarMensagem(),
                   ),
                 ],
               ),
             ),
-            const Divider(color: Colors.white12, height: 1),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _sessions.length,
-                itemBuilder: (context, index) {
-                  final session = _sessions[index];
-                  final isCurrent = session.id == _currentSession.id;
-                  return ListTile(
-                    selected: isCurrent,
-                    selectedTileColor:
-                        const Color(0xFF00E5FF).withOpacity(0.14),
-                    leading: Icon(
-                      Icons.chat_bubble_outline,
-                      size: 18,
-                      color: isCurrent
-                          ? const Color(0xFF00E5FF)
-                          : Colors.white54,
-                    ),
-                    title: Text(
-                      session.title,
-                      style: TextStyle(
-                        color: isCurrent ? const Color(0xFF00E5FF) : Colors.white,
-                        fontSize: 13,
-                        fontWeight:
-                            isCurrent ? FontWeight.bold : FontWeight.normal,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      '${session.createdAt} • ${session.messages.length} msgs',
-                      style:
-                          const TextStyle(color: Colors.white38, fontSize: 11),
-                    ),
-                    onTap: () => _selectSession(session),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRightSettingsDrawer() {
-    final cityController = TextEditingController(text: _cityName);
-    return Drawer(
-      backgroundColor: const Color(0xFF080F1C),
-      child: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Row(
-              children: [
-                Icon(Icons.settings, color: Color(0xFF00E5FF)),
-                SizedBox(width: 10),
-                Text(
-                  'CONFIGURAÇÕES',
-                  style: TextStyle(
-                    color: Color(0xFF00E5FF),
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.5,
-                    fontSize: 15,
-                  ),
-                ),
-              ],
-            ),
-            const Divider(color: Colors.white12, height: 24),
-            SwitchListTile(
-              title: const Text('Fala da B.E.L.I.N.H.A',
-                  style: TextStyle(color: Colors.white, fontSize: 14)),
-              subtitle: const Text('Ativa ou desativa resposta em áudio',
-                  style: TextStyle(color: Colors.white54, fontSize: 11)),
-              activeColor: const Color(0xFF00E5FF),
-              value: _ttsEnabled,
-              onChanged: (val) async {
-                setState(() => _ttsEnabled = val);
-                if (!val) await _flutterTts.stop();
-                await _savePreferences();
-              },
-            ),
-            SwitchListTile(
-              title: const Text('Ativação "Ei, Belinha"',
-                  style: TextStyle(color: Colors.white, fontSize: 14)),
-              subtitle: const Text('Escuta contínua por palavra-chave',
-                  style: TextStyle(color: Colors.white54, fontSize: 11)),
-              activeColor: const Color(0xFF00E5FF),
-              value: _wakeWordEnabled,
-              onChanged: (val) async {
-                setState(() {
-                  _wakeWordEnabled = val;
-                  _statusLabel =
-                      val ? 'ESCUTANDO "EI, BELINHA"' : 'SISTEMA ONLINE';
-                });
-                if (val) {
-                  _startPassiveListening();
-                } else {
-                  await _speech.stop();
-                  setState(() => _isListening = false);
-                }
-                await _savePreferences();
-              },
-            ),
-            SwitchListTile(
-              title: const Text('Manter Servidor Ativo',
-                  style: TextStyle(color: Colors.white, fontSize: 14)),
-              subtitle: const Text('Evita hibernação enquanto o app está aberto',
-                  style: TextStyle(color: Colors.white54, fontSize: 11)),
-              activeColor: const Color(0xFF00E5FF),
-              value: _keepAliveEnabled,
-              onChanged: (val) async {
-                setState(() => _keepAliveEnabled = val);
-                await _savePreferences();
-              },
-            ),
-            const SizedBox(height: 12),
-            const Text('Velocidade da Voz',
-                style: TextStyle(color: Colors.white70, fontSize: 13)),
-            Slider(
-              value: _speechRate,
-              min: 0.3,
-              max: 0.9,
-              activeColor: const Color(0xFF00E5FF),
-              onChanged: (val) {
-                setState(() => _speechRate = val);
-              },
-              onChangeEnd: (val) async {
-                await _flutterTts.setSpeechRate(val);
-                await _savePreferences();
-              },
-            ),
-            const SizedBox(height: 12),
-            const Text('Cidade para Clima e Notícias',
-                style: TextStyle(color: Colors.white70, fontSize: 13)),
-            const SizedBox(height: 6),
-            TextField(
-              controller: cityController,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: const Color(0xFF0D1626),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.check, color: Color(0xFF00E5FF)),
-                  onPressed: () async {
-                    final newCity = cityController.text.trim();
-                    if (newCity.isNotEmpty) {
-                      setState(() => _cityName = newCity);
-                      await _savePreferences();
-                      Navigator.of(context).pop();
-                      _fetchStartupBriefingIfChanged(forceSpeak: true);
-                    }
-                  },
-                ),
-              ),
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-              label: const Text('Limpar Histórico Local',
-                  style: TextStyle(color: Colors.redAccent)),
-              style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: Colors.redAccent),
-              ),
-              onPressed: () async {
-                setState(() {
-                  _sessions.clear();
-                  _currentSession = _createEmptySession();
-                  _sessions.add(_currentSession);
-                });
-                await _saveSessions();
-                if (mounted) Navigator.of(context).pop();
-              },
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
